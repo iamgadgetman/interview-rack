@@ -1,0 +1,48 @@
+/* GadgetCraft component classes. Values come from tokens.css; none are restated here. */
+[data-product="jarvis"]{--accent:var(--jarvis)}
+[data-product="packetcraft"]{--accent:var(--packetcraft)}
+[data-product="interview-rack"]{--accent:var(--interview-rack)}
+[data-product="cloud"]{--accent:var(--cloud)}
+.gc-surface{background:var(--faceplate);color:var(--label);font-family:var(--font-sans);font-size:16px;line-height:26px}
+.gc-surface ::selection{background:var(--spark);color:var(--on-accent)}
+.gc-display{background:var(--display);border:2px solid var(--accent);border-radius:var(--radius-window);padding:var(--space-3) var(--space-4);box-shadow:0 0 var(--glow-fill) var(--accent)}
+.gc-display__readout{font-family:var(--font-vfd);font-size:40px;line-height:44px;letter-spacing:.08em;text-transform:uppercase;color:var(--vfd);text-shadow:0 0 var(--glow-text) var(--vfd);margin:0}
+.gc-display__line{font-family:var(--font-vfd);font-size:14px;line-height:20px;letter-spacing:.1em;text-transform:uppercase;color:var(--vfd-amber);text-shadow:0 0 var(--glow-text) var(--vfd-amber);margin:var(--space-1) 0 0}
+.gc-dial{--stations:5;--at:0;position:relative;display:flex;align-items:stretch;background:var(--dial);border:1px solid var(--bezel-strong);border-radius:var(--radius-face);padding:var(--space-2) var(--space-12) var(--space-2) var(--space-3)}
+.gc-dial__track{position:relative;display:flex;flex:1}
+.gc-dial__station{flex:1;text-align:center;font-family:var(--font-vfd);font-size:12px;line-height:16px;letter-spacing:.12em;text-transform:uppercase;color:var(--label-dim);border-left:1px solid var(--bezel-strong);padding-top:var(--space-3)}
+.gc-dial__station:last-child{border-right:1px solid var(--bezel-strong)}
+.gc-dial__station[aria-current]{color:var(--label)}
+.gc-dial__needle{position:absolute;top:0;height:10px;width:3px;margin-left:-1.5px;left:calc((var(--at) + .5) / var(--stations) * 100%);border-radius:var(--radius-seg);background:var(--accent);box-shadow:0 0 var(--glow-tube) var(--accent);transition:left .3s}
+.gc-dial__knob{position:absolute;right:var(--space-3);top:50%;width:28px;height:28px;margin-top:-14px;fill:var(--accent)}
+@media (prefers-reduced-motion:reduce){.gc-dial__needle{transition:none}}
+.gc-btn{font-family:var(--font-neon);font-size:15px;line-height:20px;padding:var(--space-2) var(--space-5);border-radius:var(--radius-tube);border:2px solid var(--accent);background:transparent;color:var(--label);box-shadow:0 0 var(--glow-tube) var(--accent),inset 0 0 var(--glow-tube) var(--accent);cursor:pointer}
+.gc-btn--primary{background:var(--accent);color:var(--on-accent);box-shadow:0 0 var(--glow-fill) var(--accent)}
+.gc-btn--ghost{border-color:transparent;box-shadow:none;color:var(--accent)}
+.gc-btn:focus-visible,.gc-input:focus-visible{outline:2px solid var(--spark);outline-offset:2px}
+.gc-btn[disabled]{border-color:var(--lamp-off);background:transparent;color:var(--label-dim);box-shadow:none;cursor:not-allowed}
+.gc-tag{display:inline-flex;align-items:center;gap:var(--space-2);font-family:var(--font-neon);font-size:15px;line-height:20px;color:var(--label);border:2px solid var(--accent);border-radius:var(--radius-tube);padding:var(--space-1) var(--space-3);box-shadow:0 0 var(--glow-tube) var(--accent),inset 0 0 var(--glow-tube) var(--accent)}
+.gc-tag__ref{font-family:var(--font-vfd);font-size:12px;letter-spacing:.12em;color:var(--label-dim)}
+.gc-gear{width:14px;height:14px;fill:var(--accent);flex:none}
+.gc-by{display:inline-flex;align-items:center;gap:var(--space-2);font-family:var(--font-vfd);font-size:12px;line-height:16px;letter-spacing:.12em;text-transform:uppercase;color:var(--label-dim)}
+.gc-lamp{display:inline-flex;align-items:center;gap:var(--space-2);font-family:var(--font-vfd);font-size:12px;line-height:16px;letter-spacing:.12em;text-transform:uppercase;color:var(--label)}
+.gc-lamp::before{content:"";width:8px;height:8px;border-radius:var(--radius-tube);background:var(--lamp-off);border:1px solid var(--bezel-strong)}
+.gc-lamp--ok::before{background:var(--lamp-ok);border-color:var(--lamp-ok);box-shadow:0 0 var(--glow-tube) var(--lamp-ok)}
+.gc-lamp--warn::before{background:var(--lamp-warn);border-color:var(--lamp-warn);box-shadow:0 0 var(--glow-tube) var(--lamp-warn)}
+.gc-lamp--fault::before{background:var(--lamp-fault);border-color:var(--lamp-fault);box-shadow:0 0 var(--glow-tube) var(--lamp-fault);animation:gc-blink 2s steps(1) infinite}
+@keyframes gc-blink{50%{background:transparent;box-shadow:none}}
+@media (prefers-reduced-motion:reduce){.gc-lamp--fault::before{animation:none}}
+.gc-meter{display:inline-flex;align-items:center;gap:var(--space-1)}
+.gc-meter__label{font-family:var(--font-vfd);font-size:12px;line-height:16px;letter-spacing:.12em;text-transform:uppercase;color:var(--label-dim);margin-right:var(--space-2)}
+.gc-meter__seg{width:14px;height:18px;border-radius:var(--radius-seg);background:var(--lamp-off)}
+.gc-meter__seg--on{background:var(--vfd);box-shadow:0 0 var(--glow-tube) var(--vfd)}
+.gc-meter__seg--hi{background:var(--vfd-amber);box-shadow:0 0 var(--glow-tube) var(--vfd-amber)}
+.gc-meter__value{font-family:var(--font-vfd);font-size:12px;letter-spacing:.12em;color:var(--label);margin-left:var(--space-2)}
+.gc-card{background:var(--faceplate-raised);border:1px solid var(--bezel-strong);border-radius:var(--radius-face);padding:var(--space-4);color:var(--label)}
+.gc-card__ref{font-family:var(--font-vfd);font-size:12px;line-height:16px;letter-spacing:.12em;text-transform:uppercase;color:var(--label-dim)}
+.gc-card__title{font-family:var(--font-sans);font-size:18px;line-height:26px;font-weight:600;margin:var(--space-1) 0 var(--space-2)}
+.gc-card__body{font-family:var(--font-sans);font-size:14px;line-height:22px;color:var(--label-dim);margin:0}
+.gc-term{background:var(--display);border:1px solid var(--bezel-strong);border-radius:var(--radius-window);padding:var(--space-3) var(--space-4);font-family:var(--font-vfd);font-size:14px;line-height:22px;color:var(--vfd);margin:0;white-space:pre-wrap}
+.gc-term__prompt{color:var(--accent)}
+.gc-term__dim{color:var(--label-dim)}
+.gc-input{font-family:var(--font-vfd);font-size:14px;line-height:22px;padding:var(--space-2) var(--space-3);background:var(--dial);color:var(--label);border:1px solid var(--bezel-strong);border-radius:var(--radius-face)}

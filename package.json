@@ -1,0 +1,15 @@
+{
+  "name": "interview-rack",
+  "version": "1.0.0",
+  "description": "Voice mock-interview practice for network engineers, with AI feedback from Claude, Ollama or any OpenAI-compatible model",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": "github:iamgadgetman/interview-rack"
+}

@@ -1,0 +1,48 @@
+services:
+  interview-rack:
+    build: .
+    image: interview-rack:latest
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8080:8080"
+    volumes:
+      - rack-data:/data
+    # With the speech profile enabled, point the app at it:
+    #   STT_URL=http://speech:8000/v1/audio/transcriptions
+    #   TTS_URL=http://speech:8000/v1/audio/speech
+
+  # Optional: local speech-to-text and text-to-speech. Start with:  docker compose --profile speech up -d
+  # Check the project's docs for current image tags and model names before relying on these.
+  speech:
+    profiles: ["speech"]
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    restart: unless-stopped
+    volumes:
+      - speech-models:/home/ubuntu/.cache/huggingface/hub
+
+  # Optional: a local model server. Start with:  docker compose --profile ollama up -d
+  # Then pull a model:  docker compose exec ollama ollama pull qwen3:14b
+  # and set LLM_PROVIDER=openai, LLM_BASE_URL=http://ollama:11434/v1, LLM_MODEL=qwen3:14b in .env.
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      # Ollama's default context window is small and silently cuts off long prompts (resume + listing + answers).
+      - OLLAMA_CONTEXT_LENGTH=16384
+    volumes:
+      - ollama-models:/root/.ollama
+    # NVIDIA GPU: install the NVIDIA Container Toolkit, then uncomment.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  rack-data:
+  speech-models:
+  ollama-models:

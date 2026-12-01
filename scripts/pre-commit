@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refuse commits whose staged changes add private addresses, internal hostnames, keys or personal details.
+# Install:  ln -sf ../../scripts/pre-commit .git/hooks/pre-commit
+# Bypass for a deliberate example:  git commit --no-verify
+pat='(^|[^0-9])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})|galaxy\.rip|sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{32,}|eyJ[A-Za-z0-9_-]{20,}\.|Gearhart'
+hits=$(git diff --cached -U0 --no-color -- . ':!LICENSE' ':!scripts/pre-commit' | grep '^+' | grep -v '^+++' | grep -Ei "$pat")
+if [ -n "$hits" ]; then
+  echo "pre-commit: staged changes look like they contain private data:" >&2
+  echo "$hits" | head -20 >&2
+  echo "Use 192.0.2.x (TEST-NET) for examples. Bypass only on purpose: git commit --no-verify" >&2
+  exit 1
+fi

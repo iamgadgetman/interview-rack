@@ -1,0 +1,27 @@
+/* GadgetCraft tokens. One theme: Black face (dark only). Do not edit values here; they come from the design system. */
+:root{
+  /* surfaces */
+  --faceplate:#1b1b20;--faceplate-raised:#26262c;--dial:#101014;--display:#03100d;
+  --bezel:#33333a;--bezel-strong:#73737e;
+  /* text */
+  --label:#ececf0;--label-dim:#a4a4ae;
+  --vfd:#59ffd8;--vfd-amber:#ffb347;--vfd-off:#17332c;
+  /* neons: resistor color code by part number */
+  --house:#57f25e;--gc-2:#ff5a4d;--gc-3:#ff9a2e;--gc-4:#ffd84a;--gc-6:#4d8dff;--gc-7:#c08cff;
+  --spark:#ff4fb0;--on-accent:#0b0b10;
+  /* status lamps */
+  --lamp-ok:#59ffd8;--lamp-warn:#ffb347;--lamp-fault:#f0392b;--lamp-off:#3a3a42;
+  /* aliases */
+  --accent:var(--house);
+  --jarvis:var(--gc-2);--packetcraft:var(--gc-3);--interview-rack:var(--gc-4);--cloud:var(--gc-6);
+  /* fonts */
+  --font-vfd:"Share Tech Mono",ui-monospace,monospace;
+  --font-neon:"Tilt Neon",system-ui,sans-serif;
+  --font-sans:"Barlow",system-ui,sans-serif;
+  /* spacing */
+  --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;--space-8:32px;--space-12:48px;
+  /* radius */
+  --radius-seg:2px;--radius-face:6px;--radius-window:10px;--radius-tube:999px;
+  /* glow */
+  --glow-text:8px;--glow-tube:8px;--glow-fill:12px;
+}

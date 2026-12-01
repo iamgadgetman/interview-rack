@@ -1,0 +1,61 @@
+{
+  "id": "example-campus-ne",
+  "title": "Example: Campus Network Engineer",
+  "source": "Fictional listing that shows the job pack format. Copy it, replace the listing with a real one, and drop it in /data/store/jobs/.",
+  "status": "Example pack",
+  "listing": {
+    "company": "Riverbend Regional College",
+    "role": "Campus Network Engineer",
+    "location": "Hybrid, three days on site",
+    "terms": "Full time, permanent",
+    "summary": "A two-campus college with about 9,000 students and 1,200 staff. The network team of four runs the wired and wireless network, core services and the firewall edge, and is halfway through replacing its wireless controllers with a cloud-managed platform.",
+    "responsibilities": [
+      "Run and improve campus switching and wireless across two campuses and 40 buildings",
+      "Own RADIUS, DHCP and DNS, including 802.1X for staff and students",
+      "Plan and carry out upgrades and changes in maintenance windows",
+      "Work tickets escalated from the service desk and explain fixes to non-technical staff",
+      "Keep diagrams and runbooks current"
+    ],
+    "required": [
+      "3+ years running enterprise or campus networks",
+      "Hands-on switching: VLANs, STP, link aggregation, PoE",
+      "Enterprise wireless design and troubleshooting",
+      "RADIUS and 802.1X",
+      "Firewall fundamentals: NAT, policies, site-to-site VPN"
+    ],
+    "preferred": [
+      "Cloud-managed wireless",
+      "Scripting or automation for network changes",
+      "Experience in higher education"
+    ],
+    "benefits": "Pension, tuition waiver, 24 days of leave."
+  },
+  "personas": [
+    {
+      "id": "jordan",
+      "name": "Jordan Hale",
+      "first": "Jordan",
+      "role": "Network services manager",
+      "blurb": "Owns the campus network. Practical, cares about user impact and change discipline.",
+      "style": "friendly but practical network manager at a college; wants real numbers (buildings, APs, users), careful change habits, and plain explanations a non-technical dean would follow; when an answer doesn't match the listing's requirements, asks a gentle follow-up about it",
+      "greet": "Hi {name}, I'm Jordan. I manage network services here, so the campus network and the services behind it are on my team. Thanks for joining. Let's get into it.",
+      "voiceIdx": 1,
+      "pitch": 1.0,
+      "rate": 1.0
+    }
+  ],
+  "sections": [
+    {"id": "ex_wifi", "name": "Campus Wi-Fi", "desc": "High-density design, roaming, 802.1X, controller migration"},
+    {"id": "ex_fit", "name": "Fit for this role", "desc": "Why this job, working with users, gaps against the listing"}
+  ],
+  "defaultSections": ["ex_wifi", "ex_fit", "rs", "ts"],
+  "screenPersona": "jordan",
+  "screenSections": ["ex_fit", "beh"],
+  "questions": [
+    ["ex1", "ex_wifi", 2, "A 300-seat lecture hall has terrible Wi-Fi during classes. How do you find out why?", "Scope by time, SSID and client type; RF survey or AP data for coverage, channel use and client counts; DHCP and authentication failures; capacity versus coverage; fix, then verify with a walk test during a class; report back to the faculty member."],
+    ["ex2", "ex_wifi", 3, "We are halfway through moving from on-premises controllers to cloud-managed wireless. How would you plan the rest of the cutover?", "Inventory and building order; SSID and VLAN mapping; RADIUS and certificate changes; pilot building; rollback to the old controller; communication with students and staff; measuring success."],
+    ["ex3", "ex_wifi", 2, "Walk me through what happens when a student's laptop joins the 802.1X network.", "Association, EAP exchange through the AP to RADIUS, certificate or credential check, VLAN or role assignment, 4-way handshake, DHCP; where each step can fail and how to see it."],
+    ["ex4", "ex_fit", 1, "Why do you want to work in a college network team?", "A real pull toward the environment; comfort with a small team that covers everything; patience with non-technical users; honest about any gaps against the listing."],
+    ["ex5", "ex_fit", 2, "A department head insists their building's network is broken, but monitoring shows nothing wrong. What do you do?", "Listen and get specifics; reproduce with them; check the client side, Wi-Fi and the application; explain findings without jargon; follow up in writing; fix the real cause even if it isn't the network."]
+  ]
+}
