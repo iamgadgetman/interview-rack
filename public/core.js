@@ -15,8 +15,10 @@ let SCEN = null;        // current made-up job listing
 let view = "setup";
 let run = null;
 let rv = null;          // session shown in review
-let SAMPLE = null;      // set when the server has a working AI provider
+let SAMPLE = null;      // set when an AI provider is reachable (the server's, or the visitor's own key in the cloud build)
 let CFG = {ai: false, aiName: "the AI", stt: false, tts: false, ttsVoices: []};
+// The cloud build (Cloudflare Worker) answers /api/config with mode "cloud": no server storage, the visitor's own AI key.
+const CLOUD = () => CFG.mode === "cloud";
 // The AI's name in UI copy ("Claude", or "the AI" for other providers); AIC() starts a sentence with it.
 const AI = () => CFG.aiName || "the AI";
 const AIC = () => AI().charAt(0).toUpperCase() + AI().slice(1);
@@ -31,10 +33,12 @@ const activeJob = () => JOBS.find(j => j.id === S.job) || null;
 // Swap the active pack into the shared lists in place, so every view and the question queue see it.
 function applyJob() {
   const j = activeJob();
-  SECTIONS.splice(0, SECTIONS.length, ...(j ? j.sections : []), ...BASE.sections);
-  PERSONAS.splice(0, PERSONAS.length, ...BASE.personas, ...(j ? j.personas : []));
-  BUILTIN.splice(0, BUILTIN.length, ...BASE.questions, ...(j ? j.questions.map(([id, s, d, q, k]) => ({id, s, d, q, k})) : []));
-  if (!PERSONAS.some(p => p.id === S.persona)) S.persona = DEFAULTS.persona;
+  // In the cloud build the built-in bank is an optional "Network engineering" pack; with no job it is always on.
+  const bank = !CLOUD() || !j || S.bank !== false;
+  SECTIONS.splice(0, SECTIONS.length, ...(j ? j.sections : []), ...(bank ? BASE.sections : []));
+  PERSONAS.splice(0, PERSONAS.length, ...(bank ? BASE.personas : []), ...(j ? j.personas : []));
+  BUILTIN.splice(0, BUILTIN.length, ...(bank ? BASE.questions : []), ...(j ? j.questions.map(([id, s, d, q, k]) => ({id, s, d, q, k})) : []));
+  if (!PERSONAS.some(p => p.id === S.persona)) S.persona = (PERSONAS.find(p => p.id === DEFAULTS.persona) || PERSONAS[0]).id;
 }
 // The pack's listing in the same shape as a generated scenario; `job` marks it as a real opening.
 function jobScen(j) {
@@ -52,8 +56,15 @@ function parseLoose(text) {
   for (const x of tries) { if (!x) continue; try { return JSON.parse(x); } catch (e) {} }
   throw {code: "invalid_json", message: "The AI's reply was not valid JSON.", text: t};
 }
-function makeSample() {
-  const call = async (prompt, opts = {}) => {
+// send(prompt, opts) returns the reply text. The default goes through this server; the cloud build passes its own.
+function makeSample(send = serverSend) {
+  // Smaller models sometimes return malformed JSON; one fresh try usually fixes it.
+  return {json: async (p, o = {}) => {
+    try { return parseLoose(await send(p, o)); }
+    catch (e) { if (e.code !== "invalid_json") throw e; return parseLoose(await send(p, o)); }
+  }};
+}
+async function serverSend(prompt, opts = {}) {
     let r;
     try {
       r = await fetch("/api/ai", {method: "POST", headers: {"content-type": "application/json"},
@@ -62,12 +73,6 @@ function makeSample() {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw {code: (j.error && j.error.code) || "upstream_error", message: (j.error && j.error.message) || ""};
     return j.text;
-  };
-  // Smaller models sometimes return malformed JSON; one fresh try usually fixes it.
-  return {json: async (p, o = {}) => {
-    try { return parseLoose(await call(p, o)); }
-    catch (e) { if (e.code !== "invalid_json") throw e; return parseLoose(await call(p, o)); }
-  }};
 }
 
 /* ---------- storage: JSON files on the server, localStorage as a backup ---------- */
@@ -76,6 +81,7 @@ const Store = {
   lsGet(k) { try { return JSON.parse(localStorage.getItem("irack:" + k)); } catch (e) { return null; } },
   lsSet(k, v) { try { localStorage.setItem("irack:" + k, JSON.stringify(v)); } catch (e) {} },
   save(id, obj) {
+    if (CLOUD()) { Local.put(id, obj); return Promise.resolve(); }
     if (id.startsWith("s_")) { const a = (this.lsGet("sessions") || []).filter(x => x.id !== id); a.push(obj); this.lsSet("sessions", a); }
     else this.lsSet(id, obj);
     const prev = this.chain[id] || Promise.resolve();
@@ -86,10 +92,12 @@ const Store = {
     this.chain[id] = p; return p;
   },
   async del(id) {
+    if (CLOUD()) return Local.drop(id);
     if (id.startsWith("s_")) this.lsSet("sessions", (this.lsGet("sessions") || []).filter(x => x.id !== id));
     try { await fetch("/api/store/" + id, {method: "DELETE"}); } catch (e) {}
   },
   async loadAll() {
+    if (CLOUD()) return this.loadCloud();
     let settings = this.lsGet("settings"), pool = this.lsGet("pool"), resume = this.lsGet("resume"), scen = this.lsGet("scenario");
     const sess = new Map((this.lsGet("sessions") || []).map(x => [x.id, x]));
     try {
@@ -105,9 +113,22 @@ const Store = {
     if (resume && typeof resume.text === "string") RESUME = resume.text;
     if (scen && scen.company) SCEN = scen;
     HIST = [...sess.values()].sort((a, b) => b.ts - a.ts);
+  },
+  // Cloud build: everything lives in this tab (sessionStorage), or on this device too if the visitor opted in.
+  loadCloud() {
+    const docs = Local.all(), sess = [];
+    for (const [id, v] of Object.entries(docs)) {
+      if (id === "settings") S = {...DEFAULTS, ...v}; else if (id === "pool") POOL = {excluded: [], starred: [], custom: [], ...v};
+      else if (id === "resume" && v && typeof v.text === "string") RESUME = v.text; else if (id === "scenario" && v && v.company) SCEN = v;
+      else if (id === "intake") INTAKE = {...INTAKE, ...v}; else if (id === "pack" && v && v.id) JOBS = [v];
+      else if (id.startsWith("s_")) sess.push(v);
+    }
+    HIST = sess.sort((a, b) => b.ts - a.ts);
   }
 };
 /* ---------- candidate and scenario context for prompts ---------- */
+// Packs with an interviewer of their own may have dropped the built-in ones (cloud build), so fall back to whoever exists.
+const anyPersona = () => PERSONAS.find(x => x.id === S.persona) || PERSONAS[1] || PERSONAS[0];
 const candidate = () => RESUME.trim() ? "Full resume (the only source of facts about the candidate):\n" + RESUME.trim()
   : PROFILE.trim() ? PROFILE.trim()
   : "No resume was provided. Treat the candidate as an experienced network engineer, and do not invent employers, projects or numbers for them.";
@@ -200,7 +221,7 @@ const TTS = {
     setTalking(false);
   },
   speak(text, done, persona) {
-    const p = persona || PERSONAS.find(x => x.id === S.persona) || PERSONAS[1];
+    const p = persona || anyPersona();
     if (!S.speak) { done && done(); return; }
     this.cancel();
     const g = this.gen;
@@ -337,7 +358,7 @@ function updateMic() {
     MIC.on ? (srv ? "Recording. Press the button or submit to transcribe." : "Listening. Speak your answer.") :
     MIC.state === "insecure" ? "The microphone needs HTTPS or localhost. Serve this app over HTTPS (see the README)." :
     MIC.state === "blocked" ? "Microphone access was denied. Allow it in the browser's site settings." :
-    MIC.state === "network" ? "Browser speech recognition lost its connection. Try again, or configure STT_URL for a local Whisper server." :
-    (!srv && !SR) ? "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge." :
+    MIC.state === "network" ? (CLOUD() ? "Browser speech recognition lost its connection. Try again, or type your answer below." : "Browser speech recognition lost its connection. Try again, or configure STT_URL for a local Whisper server.") :
+    (!srv && !SR) ? (CLOUD() ? "This browser has no built-in speech recognition. Type your answer below, or use Chrome or Edge to dictate." : "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge.") :
     "Mic is off. Press the button to dictate.";
 }

@@ -74,9 +74,11 @@ window.addEventListener("beforeunload", () => { try { speechSynthesis.cancel(); 
 
 /* ---------- boot ---------- */
 (async function boot() {
-  render(); TTS.load();
+  TTS.load();
   const jobs = fetch("/api/jobs").then(r => r.ok ? r.json() : {}).then(j => Array.isArray(j.jobs) ? j.jobs : []).catch(() => []);
   try { const r = await fetch("/api/config"); if (r.ok) CFG = {...CFG, ...(await r.json())}; } catch (e) {}
+  if (CLOUD()) { await cloudBoot(); return; }
+  render();
   if (CFG.ai || CFG.claude) SAMPLE = makeSample();
   JOBS = await jobs;
   await Store.loadAll();

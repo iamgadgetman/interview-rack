@@ -19,7 +19,9 @@ function renderNav() {
   const n = $("#nav");
   if (view === "run" || view === "review") { n.hidden = true; return; }
   n.hidden = false;
-  n.innerHTML = [["setup", "Interview"], ["pool", "Question pool"], ["resume", "Resume"], ["hist", "History"]]
+  const tabs = CLOUD() ? [["intake", "Your job"], ["find", "Find a job"], ["setup", "Interview"], ["pool", "Question pool"], ["hist", "History"]]
+    : [["setup", "Interview"], ["pool", "Question pool"], ["resume", "Resume"], ["hist", "History"]];
+  n.innerHTML = tabs
     .map(([v, l]) => `<button class="gc-btn gc-btn--ghost" data-act="nav" data-v="${v}" aria-current="${view === v}">${l}</button>`).join("");
 }
 function render() {
@@ -31,6 +33,8 @@ function render() {
   else if (view === "resume") { m.innerHTML = viewResume(); }
   else if (view === "run") { m.innerHTML = viewRun(); renderControls(); updateMic(); paintTimers(); }
   else if (view === "review") { m.innerHTML = viewReview(); }
+  else if (view === "intake") { m.innerHTML = viewIntake(); afterIntake(); }
+  else if (view === "find") { m.innerHTML = viewFind(); }
   window.scrollTo(0, 0);
 }
 function go(v) { view = v; render(); }
@@ -75,7 +79,7 @@ function applySetting(el) {
   if (k === "speak" && !v) { TTS.cancel(); if (run && !run.clockStarted && !run.paused) startClock(); }
   if (k === "count" || k === "diff" || k === "order") refreshSetupSummary();
   if (k === "ttsEngine" || k === "sttEngine") { $$(".ctlhost").forEach(h => { h.innerHTML = ctlLiveHTML(); }); updateMic(); }
-  if (k === "job") selectJob();
+  if (k === "job" || k === "bank") selectJob();
 }
 
 /* ---------- job packs ---------- */
@@ -101,11 +105,14 @@ function screenPreset() {
   Store.save("settings", S); render();
 }
 function jobCard() {
-  if (!JOBS.length) return "";
+  if (!JOBS.length) return CLOUD() ? `<section class="gc-card card"><h2>Job <small>a real opening to practice for</small></h2>
+    <p class="note">Paste a job listing on the Your job tab and the interview is built around it. Until then you get general network engineering questions.</p>
+    <div class="row"><button class="gc-btn btn" data-act="nav" data-v="intake">Add a job listing</button></div></section>` : "";
   const j = activeJob(), sp = j && j.screenPersona && PERSONAS.find(p => p.id === j.screenPersona);
   return `<section class="gc-card card"><h2>Job <small>a real opening to practice for</small></h2>
     <div class="field"><label for="k-job">Practice for<small>Pins the real listing and adds its interviewers and questions.</small></label>
-      <select class="gc-input" id="k-job" data-k="job">${opt([["", "None (generated scenario)"]].concat(JOBS.map(x => [x.id, x.title])), S.job)}</select></div>
+      <select class="gc-input" id="k-job" data-k="job">${opt([["", CLOUD() ? "None (general network engineering)" : "None (generated scenario)"]].concat(JOBS.map(x => [x.id, x.title])), S.job)}</select></div>
+    ${CLOUD() && j ? `<div class="field"><label for="k-bank">Add the Network engineering questions<small>The built-in bank of networking questions and its four interviewers.</small></label><input id="k-bank" type="checkbox" data-k="bank" ${S.bank !== false ? "checked" : ""}></div>` : ""}
     ${j && j.status ? `<p class="note">${esc(j.status)}</p>` : ""}
     ${sp ? `<div class="row" style="margin-top:8px"><button class="gc-btn btn" data-act="screen-preset">Recruiter screen</button>
       <span class="note">${esc(sp.first)}, ${screenSecs(j).map(secName).map(esc).join(" + ")}, ${SCREEN.count} questions, ${SCREEN.followups} follow-up</span></div>` : ""}
@@ -129,7 +136,7 @@ function viewSetup() {
   return `<div class="cols"><div>
     <section class="gc-card card"><h2>Interviewer <small>who asks, how hard they push</small></h2>
       <div class="persons">${PERSONAS.map(p => `<button class="person" data-act="persona" data-id="${p.id}" aria-pressed="${S.persona === p.id}"><b>${esc(p.name)}</b><span>${esc(p.role)}</span><span>${esc(p.blurb)}</span></button>`).join("")}</div>
-      <div class="row" style="margin-top:10px"><button class="gc-btn btn" data-act="hear">Hear ${esc((PERSONAS.find(p => p.id === S.persona) || PERSONAS[1]).first)}</button></div>
+      <div class="row" style="margin-top:10px"><button class="gc-btn btn" data-act="hear">Hear ${esc(anyPersona().first)}</button></div>
     </section>
     <section class="gc-card card"><h2>Sections <small>${SECTIONS.filter(s => S.sections.includes(s.id)).length} of ${SECTIONS.length} on</small></h2>
       <div class="chips">${SECTIONS.map(s => `<button class="chip" data-act="sec" data-id="${s.id}" aria-pressed="${S.sections.includes(s.id)}" title="${esc(s.desc)}">${esc(s.name)} <em>${allQ().filter(q => q.s === s.id && !POOL.excluded.includes(q.id)).length}</em></button>`).join("")}</div>

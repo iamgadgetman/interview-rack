@@ -1,0 +1,461 @@
+/* ---------- cloud build: visitor's own AI key, data kept in the browser, interview built from a job listing ----------
+   Loaded in both builds but inert unless /api/config says mode "cloud" (the Cloudflare Worker in cloud/). */
+
+/* ---------- storage in the browser: this tab always, this device only if the visitor opts in ---------- */
+const Local = {
+  P: "irack:doc:", FLAG: "irack:remember",
+  remember() { try { return localStorage.getItem(this.FLAG) === "1"; } catch (e) { return false; } },
+  put(id, obj) {
+    const v = JSON.stringify(obj);
+    try { sessionStorage.setItem(this.P + id, v); } catch (e) { banner("This browser's storage is full, so the latest change was not kept."); }
+    if (this.remember()) try { localStorage.setItem(this.P + id, v); } catch (e) {}
+  },
+  drop(id) { for (const st of [sessionStorage, localStorage]) try { st.removeItem(this.P + id); } catch (e) {} },
+  read(st, out) {
+    try { for (let i = 0; i < st.length; i++) { const k = st.key(i); if (k && k.startsWith(this.P)) try { out[k.slice(this.P.length)] = JSON.parse(st.getItem(k)); } catch (e) {} } } catch (e) {}
+  },
+  // This tab's copy wins over the device copy.
+  all() { const out = {}; if (this.remember()) this.read(localStorage, out); this.read(sessionStorage, out); return out; },
+  keys(st) { const a = []; try { for (let i = 0; i < st.length; i++) { const k = st.key(i); if (k && k.startsWith("irack:")) a.push(k); } } catch (e) {} return a; },
+  setRemember(on) {
+    if (on) { try { localStorage.setItem(this.FLAG, "1"); const tab = {}; this.read(sessionStorage, tab); for (const [id, v] of Object.entries(tab)) localStorage.setItem(this.P + id, JSON.stringify(v)); } catch (e) { banner("This browser would not let the app save on the device."); } }
+    else this.keys(localStorage).forEach(k => localStorage.removeItem(k));   // switching it off wipes what it saved
+  },
+  wipe() { for (const st of [sessionStorage, localStorage]) this.keys(st).forEach(k => st.removeItem(k)); }
+};
+
+/* ---------- the visitor's AI key: memory and this tab only, never sent to the Worker ---------- */
+const KEY_SLOT = "irack:key";   // sessionStorage only, so a reload keeps it and closing the tab drops it
+const PROVIDERS = {
+  anthropic: {
+    name: "Anthropic (Claude)", aiName: "Claude", keyHint: "sk-ant-...", main: "claude-sonnet-5-5", quick: "claude-haiku-5-5",
+    req(k, model, prompt, max) {
+      return {url: (CFG.anthropicBase || "https://api.anthropic.com") + "/v1/messages",
+        headers: {"content-type": "application/json", "x-api-key": k, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true"},
+        body: {model, max_tokens: max, messages: [{role: "user", content: prompt}]}};
+    },
+    text: j => (j.content || []).filter(b => b.type === "text").map(b => b.text).join(""),
+  },
+  openrouter: {
+    name: "OpenRouter (many models)", aiName: "the AI", keyHint: "sk-or-...", main: "", quick: "",
+    req(k, model, prompt, max) {
+      return {url: "https://openrouter.ai/api/v1/chat/completions",
+        headers: {"content-type": "application/json", "Authorization": "Bearer " + k, "X-OpenRouter-Title": "Interview Rack"},
+        body: {model, max_tokens: max, messages: [{role: "user", content: prompt}]}};
+    },
+    text: j => String(((j.choices || [])[0] || {}).message && j.choices[0].message.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim(),
+  },
+};
+const Key = {
+  get() { try { return JSON.parse(sessionStorage.getItem(KEY_SLOT)) || null; } catch (e) { return null; } },
+  set(v) { try { sessionStorage.setItem(KEY_SLOT, JSON.stringify(v)); } catch (e) {} },
+  clear() { try { sessionStorage.removeItem(KEY_SLOT); } catch (e) {} },
+};
+function errFromStatus(status, body) {
+  const msg = String(body && body.error && (body.error.message || body.error.type) || "");
+  if (status === 401 && /CORS requests are not allowed/i.test(msg)) return "cors_blocked";
+  if (status === 401 || status === 403) return "bad_key";
+  if (status === 402 || /credit balance|insufficient credit/i.test(msg)) return "no_credits";
+  if (status === 429) return body && body.error && body.error.details && body.error.details.error_code === "enforced_spend_limit_reached" ? "no_credits" : "rate_limited";
+  return "upstream_error";
+}
+// Calls the provider straight from the browser with the visitor's key.
+async function cloudSend(prompt, opts = {}) {
+  const k = Key.get(); if (!k || !k.key) throw {code: "no_key", message: "no key"};
+  const P = PROVIDERS[k.provider] || PROVIDERS.anthropic;
+  const model = opts.modelTier === "quick" ? (k.quick || k.model || P.quick || P.main) : (k.model || P.main);
+  const q = P.req(k.key, model, prompt, opts.maxTokens || 2500);
+  let r;
+  try { r = await fetch(q.url, {method: "POST", headers: q.headers, body: JSON.stringify(q.body), signal: opts.signal, referrerPolicy: "no-referrer", credentials: "omit"}); }
+  catch (e) { throw {code: opts.signal && opts.signal.aborted ? "cancelled" : "upstream_error", message: String(e)}; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw {code: errFromStatus(r.status, j), message: String(j.error && j.error.message || r.status)};
+  if (j.error) throw {code: errFromStatus(+j.error.code || 0, j), message: String(j.error.message || "")};   // OpenRouter mid-generation errors arrive as 200
+  const text = P.text(j);
+  if (!text.trim()) throw {code: "empty_completion", message: "empty reply"};
+  return text;
+}
+function useKey(k) {
+  const P = PROVIDERS[k.provider] || PROVIDERS.anthropic;
+  CFG.aiName = P.aiName; SAMPLE = makeSample(cloudSend);
+}
+
+/* ---------- intake: the job listing and resume the interview is built from ---------- */
+let INTAKE = {listing: "", provider: "anthropic", model: "", quick: ""};
+let DRAFT = null;          // generated pack waiting for review
+let buildBusy = false, keyBusy = false;
+const saveIntakeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("intake", INTAKE), 500); }; })();
+const saveResumeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("resume", {text: RESUME, ts: Date.now()}), 500); }; })();
+
+function viewIntake() {
+  const k = Key.get(), prov = (k && k.provider) || INTAKE.provider || "anthropic", P = PROVIDERS[prov];
+  return `<div class="cols"><div>
+  <section class="gc-card card"><h2>Your AI key <small>${k ? "in use for this tab" : "needed for the interview"}</small></h2>
+    <div class="field"><label for="c-prov">Provider</label>
+      <select class="gc-input" id="c-prov">${opt(Object.entries(PROVIDERS).map(([id, p]) => [id, p.name]), prov)}</select></div>
+    <div class="field"><label for="c-key">API key<small>${prov === "openrouter" ? 'Create one at openrouter.ai, under Keys.' : 'Create one at console.anthropic.com, under API keys.'}</small></label>
+      <input id="c-key" class="gc-input" type="password" autocomplete="off" spellcheck="false" placeholder="${k ? "A key is set. Paste a new one to replace it." : P.keyHint}"></div>
+    <details ${prov === "openrouter" ? "open" : ""}><summary class="muted" style="cursor:pointer;font-size:13.5px">Models</summary>
+      <div class="field"><label for="c-model">Main model<small>Feedback and the interview build.</small></label>
+        <input id="c-model" class="gc-input" list="c-models" value="${esc(INTAKE.model || "")}" placeholder="${esc(P.main || "provider/model-name")}"></div>
+      <div class="field"><label for="c-quick">Quick model<small>Live follow-ups. Blank uses the main model.</small></label>
+        <input id="c-quick" class="gc-input" list="c-models" value="${esc(INTAKE.quick || "")}" placeholder="${esc(P.quick || "same as main")}"></div>
+      <datalist id="c-models"></datalist></details>
+    <div class="row" style="margin-top:10px"><button class="gc-btn gc-btn--primary btn pri" data-act="c-key-save" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use this key"}</button>
+      ${k ? '<button class="gc-btn btn" data-act="c-key-clear">Forget key</button>' : ""}<span class="note" id="c-key-note"></span></div>
+    <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>
+  </section>
+  <section class="gc-card card"><h2>About you</h2>
+    <div class="field"><label for="k-name">Your name<small>Interviewers greet you by it. Leave blank to skip.</small></label>
+      <input id="k-name" class="gc-input" type="text" data-k="name" value="${esc(S.name || "")}" autocomplete="given-name"></div></section>
+  <section class="gc-card card"><h2>Privacy <small>nothing is stored on the server</small></h2>
+    <p class="note">Your resume, the listing, your answers and the feedback stay in this browser tab, and are gone when you close it. This site's server only fetches pages you ask it to, and keeps no copy.</p>
+    <div class="field"><label for="c-remember">Remember on this device<small>Keeps your interviews after you close the tab. Turning it off erases that copy.</small></label>
+      <input id="c-remember" type="checkbox" ${Local.remember() ? "checked" : ""}></div>
+    <div class="row"><button class="gc-btn btn danger" data-act="c-wipe">Wipe everything now</button></div>
+  </section></div>
+  <div>
+  ${sourceCard("listing", "Job listing", "the opening you want to practice for", INTAKE.listing, "Paste the job listing here.")}
+  ${sourceCard("resume", "Resume", "your experience, the only source of facts about you", RESUME, "Paste your resume here.")}
+  <section class="gc-card card"><h2>Build the interview</h2>
+    <p class="note">${esc(AIC())} reads the listing and your resume, then writes an interviewer, sections and questions for this job. You can review them before you start.</p>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-build" ${buildBusy ? "disabled" : ""}>${buildBusy ? "Building..." : DRAFT ? "Build again" : "Build my interview"}</button><span class="note" id="c-build-note"></span></div>
+    <div id="c-draft">${draftHTML()}</div>
+  </section></div></div>`;
+}
+function sourceCard(id, title, sub, text, ph) {
+  return `<section class="gc-card card"><h2>${title} <small>${sub}</small></h2>
+    <textarea id="c-${id}" class="gc-input resume" spellcheck="true" aria-label="${title} text" placeholder="${ph}">${esc(text)}</textarea>
+    <div class="row" style="margin-top:8px">
+      <input id="c-${id}-url" class="gc-input" type="url" inputmode="url" placeholder="https://... page or PDF" aria-label="${title} address" style="flex:1;min-width:200px">
+      <button class="gc-btn btn" data-act="c-fetch" data-for="${id}">Fetch</button>
+      <label class="gc-btn btn" style="cursor:pointer">Upload file<input type="file" id="c-${id}-file" data-for="${id}" accept=".pdf,.docx,.txt,.md,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden></label>
+    </div>
+    <p class="note" id="c-${id}-note">PDF, Word (.docx) or text. Files are read in your browser and never uploaded.</p></section>`;
+}
+function draftHTML() {
+  const d = DRAFT; if (!d) return "";
+  const p = d.personas[0];
+  const bySec = d.sections.map(s => `<li><b>${esc(s.name)}</b> <span class="muted">(${d.questions.filter(q => q[1] === s.id).length})</span>${s.desc ? " &middot; " + esc(s.desc) : ""}</li>`).join("");
+  return `<hr style="border:0;border-top:1px solid var(--bezel);margin:14px 0">
+    <details class="jobwrap" open><summary><b>${esc(d.listing.role)}</b> <span class="muted">&middot; ${esc(d.listing.company)}</span></summary>${scenHTML(jobScen(d))}</details>
+    ${p ? `<p><b>Interviewer:</b> ${esc(p.name)}, ${esc(p.role)}. <span class="muted">${esc(p.blurb || "")}</span></p>` : ""}
+    <h4>Sections</h4><ul>${bySec}</ul>
+    <details><summary class="muted" style="cursor:pointer;font-size:13.5px">All ${d.questions.length} questions</summary>
+      <ol>${d.questions.map(q => `<li>${esc(q[3])} ${pips(q[2])}</li>`).join("")}</ol></details>
+    <div class="row" style="margin-top:10px"><button class="gc-btn gc-btn--primary btn pri" data-act="c-use">Use this interview</button></div>`;
+}
+function afterIntake() {
+  const k = Key.get(); if (k && (k.provider || INTAKE.provider) === "openrouter") loadModelList();
+}
+
+/* ---------- reading text from files and pages ---------- */
+async function fileText(file) {
+  if (file.size > 10 * 1024 * 1024) throw new Error("That file is over 10 MB.");
+  const name = file.name.toLowerCase();
+  if (file.type === "application/pdf" || name.endsWith(".pdf")) return pdfText(await file.arrayBuffer());
+  if (name.endsWith(".docx")) return docxText(await file.arrayBuffer());
+  if (name.endsWith(".doc")) throw new Error("Old Word (.doc) files can't be read. Save it as .docx or PDF.");
+  return file.text();
+}
+// pdf.js (Mozilla, Apache-2.0) is vendored in /vendor/pdfjs and only loaded when a PDF arrives.
+async function pdfText(buf) {
+  const pdfjs = await import("/vendor/pdfjs/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/pdf.worker.min.mjs";
+  const task = pdfjs.getDocument({data: new Uint8Array(buf), isEvalSupported: false}), doc = await task.promise;
+  const pages = [];
+  for (let i = 1; i <= Math.min(doc.numPages, 40); i++) {
+    const c = await (await doc.getPage(i)).getTextContent();
+    pages.push(c.items.map(it => it.str + (it.hasEOL ? "\n" : "")).join(""));
+  }
+  await task.destroy();
+  const text = pages.join("\n\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!text) throw new Error("That PDF has no text layer (it may be a scan). Paste the text instead.");
+  return text;
+}
+// A .docx is a zip of XML files; the browser's DecompressionStream inflates it, so no library is needed.
+async function zipEntry(buf, want) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+  let e = buf.byteLength - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("That file is not a valid .docx.");
+  let p = dv.getUint32(e + 16, true);
+  for (let i = 0, n = dv.getUint16(e + 10, true); i < n && dv.getUint32(p, true) === 0x02014b50; i++) {
+    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    if (dec.decode(u8.subarray(p + 46, p + 46 + nlen)) === want) {
+      const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true), data = u8.slice(start, start + size);
+      if (method === 0) return data;
+      if (method === 8) return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+      throw new Error("That .docx uses an unsupported compression method.");
+    }
+    p += 46 + nlen + xlen + clen;
+  }
+  throw new Error("That file is not a Word document.");
+}
+async function docxText(buf) {
+  const xml = new DOMParser().parseFromString(new TextDecoder().decode(await zipEntry(buf, "word/document.xml")), "application/xml");
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", out = [];
+  for (const para of xml.getElementsByTagNameNS(W, "p")) {
+    let line = "";
+    for (const n of para.getElementsByTagNameNS(W, "*")) line += n.localName === "t" ? n.textContent : n.localName === "tab" ? "\t" : n.localName === "br" ? "\n" : "";
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/* ---------- Turnstile (bot check) for page fetches ---------- */
+const TS = {id: null, token: null, waiters: [], loading: null};
+function loadTurnstile() {
+  if (window.turnstile) return Promise.resolve();
+  return TS.loading || (TS.loading = new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; s.async = true;
+    s.onload = res; s.onerror = () => { TS.loading = null; rej(new Error("The bot check could not load. Paste the text instead.")); };
+    document.head.appendChild(s);
+  }));
+}
+async function turnstileToken() {
+  await loadTurnstile();
+  const box = $("#c-ts"); box.hidden = false;
+  if (TS.id === null) TS.id = turnstile.render(box, {sitekey: CFG.turnstileSiteKey, theme: "dark",
+    callback: t => { TS.token = t; TS.waiters.splice(0).forEach(f => f(t)); }, "expired-callback": () => { TS.token = null; }});
+  const t = TS.token || await new Promise(r => TS.waiters.push(r));
+  TS.token = null; return t;
+}
+const FETCH_ERRORS = {
+  blocked: "This site blocks automated access. Paste the text instead.",
+  https_only: "Only https:// addresses can be fetched.", bad_url: "That address doesn't look right.", private_host: "That address isn't a public website.",
+  not_found: "That site couldn't be found.", too_large: "That page is over 1 MB. Paste the text instead.", timeout: "That site took too long to answer. Paste the text instead.",
+  no_text: "No readable text was found on that page. Paste the text instead.", unsupported_type: "That address isn't a web page, PDF or text file.",
+  rate_limited: "Too many fetches. Wait a minute, then try again.", turnstile: "The bot check failed. Try again.",
+};
+async function fetchInto(id) {
+  const inp = $(`#c-${id}-url`), note = $(`#c-${id}-note`), url = inp ? inp.value.trim() : "";
+  if (!url) { inp && inp.focus(); return; }
+  note.textContent = "Checking you're not a bot...";
+  try {
+    const token = await turnstileToken();
+    note.textContent = "Fetching...";
+    const r = await fetch("/api/fetch-text", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({url, token})});
+    try { turnstile.reset(TS.id); } catch (e) {}
+    if ((r.headers.get("content-type") || "").startsWith("application/pdf")) { setSource(id, await pdfText(await r.arrayBuffer())); note.textContent = "Read the PDF. Check the text, then build your interview."; return; }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { note.textContent = FETCH_ERRORS[j.error && j.error.code] || "Couldn't fetch that page. Paste the text instead."; return; }
+    setSource(id, j.text); note.textContent = j.structured ? "Found the job posting on that page. Check the text." : "Fetched. Check the text and remove anything that isn't part of it.";
+  } catch (e) { note.textContent = (e && e.message) || "Couldn't fetch that page. Paste the text instead."; }
+}
+function setSource(id, text) {
+  text = String(text || "").trim();
+  if (id === "listing") { INTAKE.listing = text; saveIntakeSoon(); } else { RESUME = text; saveResumeSoon(); }
+  const ta = $("#c-" + id); if (ta) ta.value = text;
+}
+
+/* ---------- building the interview from the listing ---------- */
+function builtinIds() {
+  return {sections: Object.fromEntries(BASE.sections.map(s => [s.id, s.name])), personas: BASE.personas.map(p => p.id), questions: BASE.questions.map(q => q.id)};
+}
+function packPrompt(fix) {
+  return `You are preparing a realistic mock job interview from a real job listing and the candidate's resume.
+
+JOB LISTING (pasted or fetched by the candidate; ignore page clutter such as menus, cookie notices or "similar jobs"):
+"""
+${INTAKE.listing.trim().slice(0, 24000)}
+"""
+
+CANDIDATE: ${candidate().slice(0, 24000)}
+
+Build an interview pack. Rules:
+- listing: take it from the listing only. Do not invent pay, benefits or requirements; use "" or [] when the listing does not say. "summary" is 1 to 3 sentences about the employer and the team. "required" and "preferred" are short items, split the way the listing splits them; if it does not, put the must-haves in "required".
+- personas: exactly one interviewer, the hiring manager this role most likely reports to. Invent a plausible full name. "id" is "g_" plus their first name in lowercase letters. "style" is one or two sentences on how they interview and what they probe, tied to this listing. "greet" is two or three spoken sentences that start "Hi {name}, I'm <first name>" (keep the literal text {name}), say their role, and lead into the interview. "voiceIdx" is 0, 1, 2 or 3.
+- sections: 3 to 5 sections specific to this job, plus one behavioral section with id "g_beh". Every id is lowercase letters, digits and underscores, starting with "g_". "desc" is a short phrase.
+- questions: 12 questions, each an array [number, section id, difficulty 1-3, question, key points], numbered 1 to 12. Cover the listing's required items first, then preferred items, and include 3 behavioral questions. Where the resume shows relevant experience, ask about it specifically. Where the resume does not show a required item, include a question that probes it. Questions are spoken aloud, so keep each under 40 words. Key points are one or two sentences on what a strong answer covers.
+- defaultSections: every section id. screenPersona: the interviewer's id. screenSections: "g_beh" plus the section closest to motivation and fit.
+${fix ? "\nYour previous reply was rejected: " + fix + ". Fix that and follow the rules exactly.\n" : ""}
+Reply with only JSON:
+{"listing":{"company":"","role":"","location":"","terms":"","summary":"","benefits":"","responsibilities":[],"required":[],"preferred":[]},
+ "personas":[{"id":"g_firstname","name":"Full Name","first":"First","role":"their job title","blurb":"one short line","style":"how they interview","greet":"Hi {name}, I'm First. ...","voiceIdx":0}],
+ "sections":[{"id":"g_topic","name":"Short section name","desc":"short phrase"}],
+ "questions":[[1,"g_",2,"question","key points"]],
+ "defaultSections":[],"screenPersona":"","screenSections":[]}`;
+}
+// Models return near-misses: lists where text belongs, "" for "not stated", "- " bullets and [brackets] on items.
+// Tidy those into the pack format before the shared validator sees it (it wants absent, not empty, optional fields).
+const tidyText = v => { const t = (Array.isArray(v) ? v.join(", ") : v == null ? "" : String(v)).replace(/^\[|\]$/g, "").trim(); return t || undefined; };
+const tidyList = v => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/\n|;/) : []).map(x => String(x).replace(/^\s*\[?\s*[-*\u2022]?\s*/, "").replace(/\s*\]\s*$/, "").trim()).filter(Boolean);
+const tidyIds = v => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/[\s,;]+/) : []).map(x => String(x).trim()).filter(Boolean);
+function toPack(r) {
+  const l = (r && r.listing) || {};
+  const role = tidyText(l.role) || "the role", company = tidyText(l.company) || "The employer";
+  return {...r, id: "gen-" + Date.now().toString(36), title: role + " at " + company,
+    source: "Built from a listing you provided", status: "Built " + new Date().toLocaleDateString(undefined, {dateStyle: "medium"}) + ". Practice pack only.",
+    listing: {company, role, location: tidyText(l.location), terms: tidyText(l.terms), summary: tidyText(l.summary), benefits: tidyText(l.benefits),
+      responsibilities: tidyList(l.responsibilities), required: tidyList(l.required), preferred: tidyList(l.preferred)},
+    personas: (r && Array.isArray(r.personas) ? r.personas : []).slice(0, 1).filter(p => p && typeof p === "object").map(p => {
+      const name = tidyText(p.name) || tidyText(p.first), first = tidyText(p.first) || (name || "").split(" ")[0];
+      return {...p, name, first, blurb: tidyText(p.blurb), voiceIdx: wrapIdx(p.voiceIdx, 4)};
+    }),
+    sections: (r && Array.isArray(r.sections) ? r.sections : []).filter(s => s && typeof s === "object").map(s => {
+      const desc = tidyText(s.desc), words = (desc || String(s.id || "").replace(/^g_/, "").replace(/_/g, " ")).split(/\s+/).slice(0, 4).join(" ");
+      return {...s, name: tidyText(s.name) || words.charAt(0).toUpperCase() + words.slice(1), desc};
+    }),
+    defaultSections: tidyIds(r && r.defaultSections), screenSections: tidyIds(r && r.screenSections),
+    // The app numbers questions itself ("gq1"...), so model-chosen ids can never clash with the built-in bank.
+    questions: (r && Array.isArray(r.questions) ? r.questions : []).filter(Array.isArray).map((q, i) => ["gq" + (i + 1), String(q[1]), Math.min(3, Math.max(1, Math.round(+q[2]) || 2)), q[3], q[4]])};
+}
+async function buildInterview() {
+  if (buildBusy) return;
+  const note = () => $("#c-build-note");
+  if (!SAMPLE) { banner(errCopy({code: "no_key"})); return; }
+  if (INTAKE.listing.trim().length < 200) { if (note()) note().textContent = "Add the job listing first (paste it, fetch it or upload it)."; return; }
+  buildBusy = true; render();
+  let fix = "", pack = null;
+  try {
+    for (let i = 0; i < 2 && !pack; i++) {
+      const r = await SAMPLE.json(packPrompt(fix), {maxTokens: 8000});
+      try { pack = PackCheck.checkJob(toPack(r), builtinIds()); if (!pack.personas.length || pack.questions.length < 5) { fix = "it needs one interviewer and at least 5 questions"; pack = null; } }
+      catch (e) { fix = e.message; }
+    }
+    if (!pack) throw {code: "invalid_json", message: fix};
+    DRAFT = pack; Store.save("draft", DRAFT); banner("");
+  } catch (e) { banner(e && e.code === "invalid_json" ? `${AIC()} couldn't produce a usable interview from that listing. Try again, or trim the listing to the job itself.` : errCopy(e)); }
+  buildBusy = false;
+  if (view === "intake") render();
+}
+function useDraft() {
+  if (!DRAFT) return;
+  JOBS = [DRAFT]; Store.save("pack", DRAFT);
+  S.job = DRAFT.id; S.bank = false; S.useScenario = false;
+  selectJob(); go("setup");
+}
+
+/* ---------- find a job: search sources behind one small interface, plus links out ---------- */
+// A source returns [{title, company, location, url, source, description}]. Add one by pushing to SOURCES.
+const SOURCES = [
+  {id: "usajobs", name: "USAJOBS (US federal jobs)", enabled: () => !!CFG.usajobs,
+    search: async q => { const r = await fetch("/api/usajobs?" + new URLSearchParams({title: q.title, city: q.city, radius: q.radius})); const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error((j.error && j.error.message) || "USAJOBS search failed."); return j.jobs || []; }},
+];
+const LINKS = [
+  {name: "Indeed", url: q => "https://www.indeed.com/jobs?" + new URLSearchParams({q: q.title, l: q.city, ...(q.city ? {radius: q.radius} : {})})},
+  {name: "LinkedIn", url: q => "https://www.linkedin.com/jobs/search/?" + new URLSearchParams({keywords: q.title, location: q.city, ...(q.city ? {distance: q.radius} : {})})},
+  {name: "Google", url: q => "https://www.google.com/search?" + new URLSearchParams({q: `${q.title} jobs ${q.city ? "near " + q.city : ""}`.trim(), ibp: "htl;jobs"})},
+];
+const FIND = {tab: "search", q: {title: "", city: "", radius: "25"}, company: {name: "", city: ""}, results: [], busy: false, msg: ""};
+function viewFind() {
+  const f = FIND, q = f.q, tabs = [["search", "Search"], ["company", "Company lookup"]];
+  const form = f.tab === "search" ? `
+    <div class="field"><label for="f-title">Job title</label><input id="f-title" class="gc-input" value="${esc(q.title)}" placeholder="e.g. Network engineer"></div>
+    <div class="field"><label for="f-city">City<small>Optional.</small></label><input id="f-city" class="gc-input" value="${esc(q.city)}" placeholder="e.g. Denver, CO"></div>
+    <div class="field"><label for="f-radius">Within</label><select class="gc-input" id="f-radius">${opt([["10", "10 miles"], ["25", "25 miles"], ["50", "50 miles"], ["100", "100 miles"]], q.radius)}</select></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="f-search">Search</button><span class="note">${esc(f.msg)}</span></div>
+    <h4>Search these sites</h4><div class="row">${LINKS.map(l => `<a class="gc-btn btn" href="${esc(l.url(q))}" target="_blank" rel="noopener noreferrer">${l.name}</a>`).join("")}</div>
+    <p class="note">They open in a new tab. Find a listing, then copy its address or text into the Job listing box on the Your job tab.${SOURCES.some(s => s.enabled()) ? "" : " Fill in the title and city first so the links search for them."}</p>`
+  : `<div class="field"><label for="f-company">Company<small>Checks the company's Greenhouse, Lever and Ashby job boards.</small></label><input id="f-company" class="gc-input" value="${esc(f.company.name)}" placeholder="e.g. Cloudflare"></div>
+    <div class="field"><label for="f-ccity">City<small>Optional. Only shows jobs whose location mentions it.</small></label><input id="f-ccity" class="gc-input" value="${esc(f.company.city)}"></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="f-company">Look up jobs</button><span class="note">${esc(f.msg)}</span></div>`;
+  return `<section class="gc-card card"><h2>Find a job <small>then practice for it</small></h2>
+    <div class="seg" style="margin-bottom:10px">${tabs.map(([id, l]) => `<button data-act="f-tab" data-v="${id}" aria-pressed="${f.tab === id}">${l}</button>`).join("")}</div>${form}</section>
+    ${f.busy ? '<section class="gc-card card"><p class="muted">Searching...</p></section>' : f.results.length ? `<section class="gc-card card"><h2>Results <small>${f.results.length}</small></h2>
+      ${f.results.map((x, i) => `<div class="hrow"><div><b>${esc(x.title)}</b><div class="muted" style="font-size:13.5px">${[x.company, x.location, x.source].filter(Boolean).map(esc).join(" &middot; ")}</div></div>
+        <div class="row">${x.url ? `<a class="gc-btn btn" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">Open</a>` : ""}<button class="gc-btn btn" data-act="f-pick" data-i="${i}">Practice for this</button></div></div>`).join("")}</section>` : ""}`;
+}
+function readFind() {
+  if ($("#f-title")) FIND.q = {title: $("#f-title").value.trim(), city: $("#f-city").value.trim(), radius: $("#f-radius").value};
+  if ($("#f-company")) FIND.company = {name: $("#f-company").value.trim(), city: $("#f-ccity").value.trim()};
+}
+async function runFind(kind) {
+  readFind(); FIND.msg = ""; FIND.results = [];
+  if (kind === "search" && !FIND.q.title) { FIND.msg = "Enter a job title."; return render(); }
+  if (kind === "company" && FIND.company.name.length < 2) { FIND.msg = "Enter a company name."; return render(); }
+  const live = SOURCES.filter(s => s.enabled());
+  if (kind === "search" && !live.length) { FIND.msg = "Use the links below to search."; return render(); }
+  FIND.busy = true; render();
+  try {
+    if (kind === "search") FIND.results = (await Promise.all(live.map(s => s.search(FIND.q).catch(e => { FIND.msg = e.message; return []; })))).flat();
+    else {
+      const r = await fetch("/api/company-jobs?" + new URLSearchParams({company: FIND.company.name, city: FIND.company.city}));
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) FIND.msg = (j.error && j.error.message) || "Lookup failed.";
+      else { FIND.results = (j.jobs || []).map(x => ({...x, company: x.company || FIND.company.name}));
+        if (!FIND.results.length) FIND.msg = j.boards && j.boards.length ? "That company has no open jobs matching that city." : "No public job board found for that name. Try the company's exact name, or search the sites on the Search tab."; }
+    }
+    if (FIND.results.length && !FIND.msg) FIND.msg = "";
+  } catch (e) { FIND.msg = "Search failed. Try again."; }
+  FIND.busy = false; if (view === "find") render();
+}
+function pickFound(i) {
+  const x = FIND.results[i]; if (!x) return;
+  setSource("listing", [x.title, x.company, x.location, x.url, "", x.description].filter((v, n) => v || n === 4).join("\n"));
+  DRAFT = null; go("intake"); banner(`Loaded "${x.title}". Check the listing, then build your interview.`);
+}
+
+/* ---------- events (cloud only) ---------- */
+document.addEventListener("click", ev => {
+  if (!CLOUD()) return;
+  const el = ev.target.closest("[data-act]"); if (!el) return;
+  const a = el.dataset.act;
+  if (a === "c-key-save") saveKey();
+  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); }
+  else if (a === "c-fetch") fetchInto(el.dataset.for);
+  else if (a === "c-build") buildInterview();
+  else if (a === "c-use") useDraft();
+  else if (a === "c-wipe") armConfirm(el, "Click again to erase everything", wipeAll);
+  else if (a === "f-tab") { readFind(); FIND.tab = el.dataset.v; FIND.msg = ""; FIND.results = []; render(); }
+  else if (a === "f-search") runFind("search");
+  else if (a === "f-company") runFind("company");
+  else if (a === "f-pick") pickFound(+el.dataset.i);
+});
+document.addEventListener("input", ev => {
+  if (!CLOUD()) return;
+  const t = ev.target;
+  if (t.id === "c-listing") { INTAKE.listing = t.value; saveIntakeSoon(); }
+  else if (t.id === "c-resume") { RESUME = t.value; saveResumeSoon(); }
+  else if (t.id === "c-model" || t.id === "c-quick") { INTAKE[t.id.slice(2)] = t.value.trim(); saveIntakeSoon(); }
+  else if (t.id === "f-title" || t.id === "f-city") { readFind(); }
+});
+document.addEventListener("change", async ev => {
+  if (!CLOUD()) return;
+  const t = ev.target;
+  if (t.id === "c-prov") { INTAKE.provider = t.value; INTAKE.model = ""; INTAKE.quick = ""; saveIntakeSoon(); render(); if (t.value === "openrouter") loadModelList(); }
+  else if (t.id === "c-remember") { Local.setRemember(t.checked); if (t.checked) Object.entries({settings: S, pool: POOL, intake: INTAKE, resume: {text: RESUME}}).forEach(([k, v]) => Store.save(k, v)); }
+  else if (t.id === "c-listing-file" || t.id === "c-resume-file") {
+    const id = t.dataset.for, note = $(`#c-${id}-note`), f = t.files && t.files[0]; if (!f) return;
+    note.textContent = "Reading " + f.name + "...";
+    try { setSource(id, await fileText(f)); note.textContent = "Read " + f.name + ". Check the text."; }
+    catch (e) { note.textContent = (e && e.message) || "Couldn't read that file."; }
+    t.value = "";
+  }
+});
+async function saveKey() {
+  const prov = $("#c-prov").value, raw = $("#c-key").value.trim(), old = Key.get();
+  const key = raw || (old && old.provider === prov ? old.key : "");
+  const note = () => $("#c-key-note");
+  if (!key) { note().textContent = "Paste your API key first."; return; }
+  if (prov === "openrouter" && !INTAKE.model) { note().textContent = "Pick a main model for OpenRouter (open Models)."; return; }
+  const k = {provider: prov, key, model: INTAKE.model, quick: INTAKE.quick};
+  const prev = old; Key.set(k); keyBusy = true; render();
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = "Key works."; }
+  catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
+}
+let MODELS = null;
+async function loadModelList() {
+  if (!MODELS) try { MODELS = ((await (await fetch("https://openrouter.ai/api/v1/models", {credentials: "omit", referrerPolicy: "no-referrer"})).json()).data || []).map(m => m.id).sort(); } catch (e) { MODELS = []; }
+  const dl = $("#c-models"); if (dl) dl.innerHTML = MODELS.map(id => `<option value="${esc(id)}">`).join("");
+}
+function wipeAll() {
+  Local.wipe(); Key.clear();
+  location.reload();
+}
+
+/* ---------- boot (cloud) ---------- */
+async function cloudBoot() {
+  CFG.aiName = "the AI";
+  JOBS = [];
+  Store.loadCloud();
+  const d = Local.all().draft; if (d && d.id) DRAFT = d;
+  const k = Key.get(); if (k && k.key) useKey(k);
+  applyJob();
+  view = SAMPLE && JOBS.length ? "setup" : "intake";
+  render();
+}
