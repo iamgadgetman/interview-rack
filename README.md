@@ -123,3 +123,5 @@ Settings, your question tweaks and every session (answers and feedback) are JSON
 ## License
 
 [AGPL-3.0](LICENSE). You can use, change and host it. If you run a modified version for other people over a network, you must offer them its source under the same license.
+
+The license covers the code, not the names. "Interview Rack" and "GadgetCraft", and their logos (the files in `public/gadgetcraft/icons/`), are trademarks of Gadget and are not licensed for reuse. If you publish or host a modified copy, give it your own name and logo.
