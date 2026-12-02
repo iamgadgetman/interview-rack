@@ -1,9 +1,8 @@
 /* ---------- events ---------- */
-let confirmTimer = null;
 function armConfirm(btn, label, fn) {
-  if (btn.dataset.armed) { clearTimeout(confirmTimer); delete btn.dataset.armed; return fn(); }
+  if (btn.dataset.armed) { clearTimeout(btn._confirmTimer); delete btn.dataset.armed; return fn(); }
   const old = btn.textContent; btn.dataset.armed = "1"; btn.textContent = label;
-  confirmTimer = setTimeout(() => { delete btn.dataset.armed; btn.textContent = old; }, 3500);
+  btn._confirmTimer = setTimeout(() => { delete btn.dataset.armed; btn.textContent = old; }, 3500);
 }
 async function endRun() {
   if (!run) return;
@@ -37,7 +36,7 @@ document.addEventListener("click", ev => {
     case "end": armConfirm(el, "Click again to end", endRun); break;
     case "pool-inc": POOL.excluded = el.checked ? POOL.excluded.filter(x => x !== id) : POOL.excluded.concat(id); savePool(); break;
     case "pool-star": POOL.starred = POOL.starred.includes(id) ? POOL.starred.filter(x => x !== id) : POOL.starred.concat(id); el.classList.toggle("on"); savePool(); break;
-    case "pool-del": POOL.custom = POOL.custom.filter(q => q.id !== id); savePool(); $("#plist").innerHTML = poolList($("#pq").value); break;
+    case "pool-del": armConfirm(el, "Click again to remove", () => { POOL.custom = POOL.custom.filter(q => q.id !== id); savePool(); $("#plist").innerHTML = poolList($("#pq").value); }); break;
     case "add-custom": {
       const q = $("#add-q").value.trim(); if (!q) { $("#add-q").focus(); break; }
       POOL.custom.push({id: "c_" + Date.now().toString(36), s: $("#add-s").value, d: 2, q, k: $("#add-k").value.trim(), custom: true});
