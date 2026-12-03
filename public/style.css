@@ -188,3 +188,7 @@ svg text{fill:var(--label-dim);font-family:var(--font-vfd);font-size:11px}
 .stack{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 textarea.resume{width:100%;min-height:60vh;resize:vertical}
 pre.resume{white-space:pre-wrap;font-family:var(--font-vfd);font-size:14px;line-height:22px;max-height:50vh;overflow:auto;background:var(--dial);border:1px solid var(--bezel);border-radius:var(--radius-face);padding:var(--space-3);margin:var(--space-2) 0 0;color:var(--label)}
+
+/* cloud build: the bot check, shown under the Fetch button that asked for it */
+.tsbox{margin:8px 0}
+.tsbox[hidden]{display:none}

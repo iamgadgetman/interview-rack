@@ -13,12 +13,12 @@ function memStore() {
 }
 // Runs public/cloud.js in a bare context with just the globals it touches here.
 function loadCloud(cfg = {}) {
-  const ctx = { sessionStorage: memStore(), localStorage: memStore(), CFG: { ...cfg }, JOBS: [], STT_SEND: null,
-    sttServer: async () => "server", updateMic() {}, banner() {}, document: { addEventListener() {} },
+  const ctx = { sessionStorage: memStore(), localStorage: memStore(), CFG: { ...cfg }, JOBS: [], STT_SEND: null, TTS_FETCH: null,
+    sttServer: async () => "server", ttsServer: async () => "server", updateMic() {}, renderControls() {}, banner() {}, document: { addEventListener() {} },
     fetch, FormData, Blob, JSON, String, Object, console };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(new URL("../public/cloud.js", import.meta.url), "utf8") +
-    "\n;globalThis.__t = {SpeechKey, Local, cloudSTT, useSpeechKey, SKEY_SLOT, SPEECH};", ctx);
+    "\n;globalThis.__t = {SpeechKey, Local, cloudSTT, cloudTTS, useSpeechKey, SKEY_SLOT, SPEECH, VOICES};", ctx);
   return ctx;
 }
 
@@ -33,10 +33,55 @@ test("speech key lives in this tab only, survives Remember, and is erased by wip
   assert.equal(t.SpeechKey.get(), null);
 });
 
-test("useSpeechKey turns recording mode on and off", () => {
+test("useSpeechKey turns recording and the provider voice on and off", () => {
   const c = loadCloud(), t = c.__t;
+  t.SpeechKey.set({ provider: "openai", key: "test-not-a-key" });
   t.useSpeechKey(true); assert.equal(c.CFG.stt, true); assert.equal(c.STT_SEND, t.cloudSTT);
+  assert.equal(c.CFG.tts, true); assert.equal(c.TTS_FETCH, t.cloudTTS); assert.ok(c.CFG.ttsVoices.includes("nova"));
   t.useSpeechKey(false); assert.equal(c.CFG.stt, false); assert.equal(c.STT_SEND, c.sttServer);
+  assert.equal(c.CFG.tts, false); assert.equal(c.TTS_FETCH, c.ttsServer); assert.deepEqual([...c.CFG.ttsVoices], []);
+});
+
+test("cloudTTS asks each provider for one sentence with the visitor's key; ElevenLabs loads the account's voices", async () => {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let b = ""; req.on("data", d => b += d);
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, xi: req.headers["xi-api-key"], body: b ? JSON.parse(b) : null });
+      if (req.url.startsWith("/v2/voices")) { res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ voices: [{ voice_id: "v-one", name: "Aria - calm" }, { voice_id: "v-two", name: "Roger" }] })); }
+      res.writeHead(200, { "content-type": "audio/mpeg" }); res.end(Buffer.from("ID3fakeaudio"));
+    });
+  });
+  await new Promise(r => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${srv.address().port}/v1`;
+  try {
+    for (const [provider, voice] of [["groq", "troy"], ["openai", "nova"], ["elevenlabs", "v-one"]]) {
+      const c = loadCloud({ sttBase: base }), t = c.__t;
+      t.SpeechKey.set({ provider, key: "test-not-a-key" });
+      const blob = await t.cloudTTS("Tell me about a hard outage.", voice, 1.5);
+      assert.equal(await blob.text(), "ID3fakeaudio");
+      const s = seen.filter(x => x.method === "POST").at(-1);
+      if (provider === "elevenlabs") {
+        assert.equal(s.url, "/v1/text-to-speech/v-one?output_format=mp3_44100_128");
+        assert.equal(s.xi, "test-not-a-key"); assert.equal(s.auth, undefined);
+        assert.equal(s.body.model_id, "eleven_flash_v2_5"); assert.equal(s.body.text, "Tell me about a hard outage.");
+        assert.equal(s.body.voice_settings.speed, 1.2, "clamped to ElevenLabs' range");
+      } else {
+        assert.equal(s.url, "/v1/audio/speech"); assert.equal(s.auth, "Bearer test-not-a-key");
+        assert.equal(s.body.voice, voice); assert.equal(s.body.input, "Tell me about a hard outage.");
+        assert.equal(s.body.model, provider === "groq" ? "canopylabs/orpheus-v1-english" : "gpt-4o-mini-tts");
+      }
+    }
+    const c = loadCloud({ sttBase: base }), t = c.__t;
+    t.SpeechKey.set({ provider: "elevenlabs", key: "test-not-a-key" });
+    t.useSpeechKey(true);
+    assert.deepEqual([...c.CFG.ttsVoices], ["JBFqnCBsd6RMkjVDRZzb"], "starts with the fallback voice");
+    for (let i = 0; i < 50 && c.CFG.ttsVoices.length < 2; i++) await new Promise(r => setTimeout(r, 10));
+    assert.deepEqual([...c.CFG.ttsVoices], ["v-one", "v-two"]);
+    assert.equal(c.CFG.ttsVoiceNames["v-one"], "Aria");
+    assert.ok(seen.some(x => x.url === "/v2/voices?page_size=30" && x.xi === "test-not-a-key"));
+  } finally { srv.close(); }
 });
 
 test("cloudSTT posts the recording to the provider with the visitor's key and returns the text", async () => {

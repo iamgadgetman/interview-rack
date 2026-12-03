@@ -122,7 +122,7 @@ The same app can also run as a public, multi-user site on Cloudflare Workers. `c
 
 The cloud build is built to hold no visitor data:
 - **AI key:** visitors bring their own key, from Anthropic or OpenRouter. The browser calls the provider directly, and the key never reaches the Worker. It is kept only for the tab's lifetime, in `sessionStorage`, and is never saved on the device.
-- **Speech key (optional):** Chrome and Edge dictate with the browser's own recognition. For Firefox and Safari, a visitor can add a Groq, OpenAI or ElevenLabs key. Each recorded answer then goes from the browser straight to that provider's speech-to-text endpoint (`whisper-large-v3-turbo`, `whisper-1` or `scribe_v3`). The key follows the same rules as the AI key: tab only, never saved, never sent to the Worker.
+- **Speech key (optional):** Chrome and Edge dictate with the browser's own recognition. For Firefox and Safari, a visitor can add a Groq, OpenAI or ElevenLabs key. Each recorded answer then goes from the browser straight to that provider's speech-to-text endpoint (`whisper-large-v3-turbo`, `whisper-1` or `scribe_v3`). The same key also voices the interviewer, instead of the browser's built-in voice: ElevenLabs (`eleven_flash_v2_5`, with the account's own voice list), OpenAI (`gpt-4o-mini-tts`) or Groq (`canopylabs/orpheus-v1-english`). The key follows the same rules as the AI key: tab only, never saved, never sent to the Worker.
 - **Everything else:** the resume, listing, answers and feedback also live in the tab, and are gone when it closes. "Remember on this device" (off by default) copies them, but not the keys, to `localStorage`. Turning it off erases that copy, and "Wipe everything now" clears both.
 - **The Worker** stores nothing and has Workers Logs turned off. Its only jobs are fetching a page a visitor asks for and searching public job boards.
 
@@ -136,7 +136,7 @@ Worker endpoints:
 
 | Endpoint | What it does |
 |---|---|
-| `POST /api/fetch-text` | Returns a page as text, or a PDF's bytes for the browser to read. Requires a Turnstile token and is rate-limited per IP. Allows https only, public hosts only (checked through DNS and again after every redirect), 1 MB and 10 seconds. If a site refuses automated access, the visitor is asked to paste the text instead. |
+| `POST /api/fetch-text` | Returns a page as text, or a PDF's bytes for the browser to read. Requires a Turnstile token and is rate-limited per IP. The check appears under the Fetch button only when Cloudflare needs a click. Allows https only, public hosts only (checked through DNS and again after every redirect), 1 MB and 10 seconds. If a site refuses automated access, the visitor is asked to paste the text instead. |
 | `GET /api/company-jobs?company=&city=` | Looks the company up on its public Greenhouse, Lever and Ashby job boards. |
 | `GET /api/usajobs?title=&city=&radius=` | Searches USAJOBS. Enabled only when the `USAJOBS_API_KEY` and `USAJOBS_EMAIL` secrets are set. |
 

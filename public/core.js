@@ -203,6 +203,11 @@ function savePool() { return Store.save("pool", POOL); }
 
 /* ---------- speech output: browser voices or an OpenAI-compatible TTS server ---------- */
 const useServerTTS = () => CFG.tts && (S.ttsEngine === "server" || (S.ttsEngine === "auto" && CFG.tts));
+// Turns one sentence into an audio Blob. The Docker build asks its own /api/tts; the cloud build swaps in a call
+// straight to the visitor's voice provider (cloud.js).
+const ttsServer = (text, voice, speed) => fetch("/api/tts", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({text, voice, speed})})
+  .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); });
+let TTS_FETCH = ttsServer;
 const TTS = {
   ok: "speechSynthesis" in window, voices: [], gen: 0, audio: null,
   load() {
@@ -248,14 +253,13 @@ const TTS = {
     const voices = CFG.ttsVoices.length ? CFG.ttsVoices : ["alloy"];
     const voice = S.ttsVoice && S.ttsVoice !== "auto" && voices.includes(S.ttsVoice) ? S.ttsVoice : voices[wrapIdx(p.voiceIdx, voices.length)];
     const speed = Math.min(2, Math.max(0.5, p.rate * S.rate));
-    const fetchPart = i => fetch("/api/tts", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({text: parts[i], voice, speed})})
-      .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(b => URL.createObjectURL(b)).catch(() => null);
+    const fetchPart = i => TTS_FETCH(parts[i], voice, speed).then(b => URL.createObjectURL(b)).catch(() => null);
     let i = 0, pending = fetchPart(0);
     const step = async () => {
       if (g !== this.gen) return;
       if (i >= parts.length) { setTalking(false); done && done(); return; }
       const url = await pending; if (g !== this.gen) return;
-      if (!url) { banner("The speech server did not answer. Falling back to browser voices."); this.speakBrowser(parts.slice(i), g, done, p); return; }
+      if (!url) { banner(CLOUD() ? "Your voice provider did not answer. Using the browser's voice instead." : "The speech server did not answer. Falling back to browser voices."); this.speakBrowser(parts.slice(i), g, done, p); return; }
       const cur = i++; if (i < parts.length) pending = fetchPart(i);
       const a = new Audio(url); a.volume = S.volume; this.audio = a;
       const after = () => { URL.revokeObjectURL(url); step(); };

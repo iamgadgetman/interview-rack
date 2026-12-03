@@ -124,22 +124,61 @@ async function cloudSTT(blob) {
   if (!r.ok) throw {message: speechErr(r.status)};
   return String(j.text || "");
 }
+/* ---------- the same key voices the interviewer ---------- */
+// Each provider: the model, a starting voice list (id -> name), and the request for one sentence.
+const VOICES = {
+  groq: {model: "canopylabs/orpheus-v1-english", list: {troy: "Troy", hannah: "Hannah", austin: "Austin"},
+    req: (P, key, text, voice) => ({url: speechBase(P) + "/audio/speech", headers: {"Authorization": "Bearer " + key, "content-type": "application/json"},
+      body: {model: VOICES.groq.model, voice, input: text, response_format: "wav"}})},
+  openai: {model: "gpt-4o-mini-tts", list: {alloy: "Alloy", ash: "Ash", coral: "Coral", echo: "Echo", nova: "Nova", onyx: "Onyx", sage: "Sage", shimmer: "Shimmer"},
+    req: (P, key, text, voice, speed) => ({url: speechBase(P) + "/audio/speech", headers: {"Authorization": "Bearer " + key, "content-type": "application/json"},
+      body: {model: VOICES.openai.model, voice, input: text, response_format: "mp3", speed}})},
+  elevenlabs: {model: "eleven_flash_v2_5", list: {JBFqnCBsd6RMkjVDRZzb: "George"},   // replaced by the account's own list when it loads
+    req: (P, key, text, voice, speed) => ({url: speechBase(P) + "/text-to-speech/" + encodeURIComponent(voice) + "?output_format=mp3_44100_128",
+      headers: {"xi-api-key": key, "content-type": "application/json"},
+      body: {text, model_id: VOICES.elevenlabs.model, voice_settings: {speed: Math.min(1.2, Math.max(0.7, speed))}}}),
+    async load(P, key) {
+      const r = await fetch(speechBase(P).replace(/\/v1$/, "/v2") + "/voices?page_size=30", {headers: {"xi-api-key": key}, referrerPolicy: "no-referrer", credentials: "omit"});
+      if (!r.ok) return null;
+      const out = {}; for (const v of (await r.json()).voices || []) if (v && v.voice_id) out[v.voice_id] = String(v.name || v.voice_id).split(" - ")[0].slice(0, 40);
+      return Object.keys(out).length ? out : null;
+    }},
+};
+let VOICE_LIST = null;   // the voice list in use for this tab's speech key
+async function cloudTTS(text, voice, speed) {
+  const k = SpeechKey.get(); if (!k || !k.key) throw new Error("no speech key");
+  const P = SPEECH[k.provider], V = VOICES[k.provider];
+  const q = V.req(P, k.key, text, voice, speed);
+  const r = await fetch(q.url, {method: "POST", headers: q.headers, body: JSON.stringify(q.body), referrerPolicy: "no-referrer", credentials: "omit"});
+  if (!r.ok) throw new Error(String(r.status));
+  return r.blob();
+}
+function setVoices(list) {
+  VOICE_LIST = list; CFG.ttsVoices = Object.keys(list); CFG.ttsVoiceNames = list;
+  if (typeof renderControls === "function") renderControls();
+}
 function useSpeechKey(on) {
   CFG.stt = !!on; STT_SEND = on ? cloudSTT : sttServer;
+  const k = on && SpeechKey.get(), V = k && VOICES[k.provider];
+  CFG.tts = !!V; TTS_FETCH = V ? cloudTTS : ttsServer;
+  if (V) {
+    setVoices({...V.list});
+    if (V.load) V.load(SPEECH[k.provider], k.key).then(list => { const now = SpeechKey.get(); if (list && now && now.key === k.key) setVoices(list); }).catch(() => {});
+  } else { VOICE_LIST = null; CFG.ttsVoices = []; CFG.ttsVoiceNames = {}; }
   if (typeof updateMic === "function") updateMic();
 }
 let speechBusy = false, SPROV = "groq";   // SPROV: the provider picked in the card
 function speechCard() {
   const k = SpeechKey.get(), prov = SPEECH[SPROV] ? SPROV : "groq", P = SPEECH[prov];
-  return `<section class="gc-card card"><h2>Speech key <small>${k ? "in use for this tab" : "optional, for dictation in any browser"}</small></h2>
-    <p class="note">Chrome and Edge can dictate without one. Firefox and Safari need a speech key (Groq, OpenAI or ElevenLabs) to dictate. With one, each recorded answer goes to the speech provider you pick.</p>
+  return `<section class="gc-card card"><h2>Speech key <small>${k ? "in use for this tab" : "optional: a natural interviewer voice, and dictation in any browser"}</small></h2>
+    <p class="note">With a speech key, the interviewer speaks in a natural voice from your speech provider instead of the browser's, and you can dictate in any browser. Chrome and Edge can dictate without one; Firefox and Safari need one.</p>
     <div class="field"><label for="c-sprov">Speech provider</label>
       <select class="gc-input" id="c-sprov">${opt(Object.entries(SPEECH).map(([id, p]) => [id, p.name + " (" + p.model + ")"]), prov)}</select></div>
     <div class="field"><label for="c-skey">Speech API key<small>Create one at ${esc(P.where)}.</small></label>
       <input id="c-skey" class="gc-input" type="password" autocomplete="off" spellcheck="false" placeholder="${k ? "A key is set. Paste a new one to replace it." : P.keyHint}"></div>
     <div class="row" style="margin-top:10px"><button class="gc-btn btn" data-act="c-skey-save" ${speechBusy ? "disabled" : ""}>${speechBusy ? "Checking..." : "Use this speech key"}</button>
       ${k ? '<button class="gc-btn btn" data-act="c-skey-clear">Forget speech key</button>' : ""}<span class="note" id="c-skey-note"></span></div>
-    <p class="note">Your browser sends this key and your recorded answers straight to ${esc(P.name)}. They never reach this site's server. The key lasts until you close this tab, and is never saved on the device, even with Remember on. Transcription is billed to your account.</p>
+    <p class="note">Your browser sends this key, your recorded answers and the interviewer's lines straight to ${esc(P.name)}. They never reach this site's server. The key lasts until you close this tab, and is never saved on the device, even with Remember on. Voice and transcription are billed to your account.</p>
   </section>`;
 }
 async function saveSpeechKey() {
@@ -189,7 +228,7 @@ function viewIntake() {
     <div class="field"><label for="k-name">Your name<small>Interviewers greet you by it. Leave blank to skip.</small></label>
       <input id="k-name" class="gc-input" type="text" data-k="name" value="${esc(S.name || "")}" autocomplete="given-name"></div></section>
   <section class="gc-card card"><h2>Privacy <small>nothing is stored on the server</small></h2>
-    <p class="note">Your resume, the listing, your answers and the feedback stay in this browser tab, and are gone when you close it. This site's server only fetches pages you ask it to, and keeps no copy. Your AI provider receives the listing, resume and answers; with a speech key, your speech provider receives the recorded answers.</p>
+    <p class="note">Your resume, the listing, your answers and the feedback stay in this browser tab, and are gone when you close it. This site's server only fetches pages you ask it to, and keeps no copy. Your AI provider receives the listing, resume and answers; with a speech key, your speech provider receives the recorded answers and the interviewer's lines.</p>
     <div class="field"><label for="c-remember">Remember on this device<small>Keeps your interviews after you close the tab. Turning it off erases that copy.</small></label>
       <input id="c-remember" type="checkbox" ${Local.remember() ? "checked" : ""}></div>
     <div class="row"><button class="gc-btn btn danger" data-act="c-wipe">Wipe everything now</button></div>
@@ -285,7 +324,7 @@ async function docxText(buf) {
 }
 
 /* ---------- Turnstile (bot check) for page fetches ---------- */
-const TS = {id: null, token: null, waiters: [], loading: null};
+const TS = {id: null, loading: null};
 function loadTurnstile() {
   if (window.turnstile) return Promise.resolve();
   return TS.loading || (TS.loading = new Promise((res, rej) => {
@@ -295,13 +334,25 @@ function loadTurnstile() {
     document.head.appendChild(s);
   }));
 }
-async function turnstileToken() {
+function dropTurnstile() { if (TS.id !== null) { try { turnstile.remove(TS.id); } catch (e) {} TS.id = null; } }
+// A fresh widget for each fetch, placed under the note of the card that asked, so a checkbox challenge is on screen.
+// It stays invisible unless Cloudflare needs a click. Every outcome settles the promise, so the note never hangs.
+async function turnstileToken(note) {
   await loadTurnstile();
-  const box = $("#c-ts"); box.hidden = false;
-  if (TS.id === null) TS.id = turnstile.render(box, {sitekey: CFG.turnstileSiteKey, theme: "dark",
-    callback: t => { TS.token = t; TS.waiters.splice(0).forEach(f => f(t)); }, "expired-callback": () => { TS.token = null; }});
-  const t = TS.token || await new Promise(r => TS.waiters.push(r));
-  TS.token = null; return t;
+  dropTurnstile();
+  let box = document.getElementById("c-ts");
+  if (!box) { box = document.createElement("div"); box.id = "c-ts"; box.className = "tsbox"; }
+  note.after(box); box.hidden = false;
+  return new Promise((resolve, reject) => {
+    const fail = msg => { box.hidden = true; dropTurnstile(); reject(new Error(msg)); };
+    TS.id = turnstile.render(box, {sitekey: CFG.turnstileSiteKey, theme: "dark", appearance: "interaction-only", retry: "never",
+      callback: t => { box.hidden = true; resolve(t); },
+      "error-callback": code => { fail(`The bot check failed${code ? " (" + String(code).slice(0, 12) + ")" : ""}. Press Fetch to try again, or paste the text instead.`); return true; },
+      "timeout-callback": () => fail("The bot check timed out. Press Fetch to try again."),
+      "unsupported-callback": () => fail("This browser can't run the bot check. Paste the text instead."),
+      "before-interactive-callback": () => box.scrollIntoView({block: "nearest", behavior: "smooth"}),
+    });
+  });
 }
 const FETCH_ERRORS = {
   blocked: "This site blocks automated access. Paste the text instead.",
@@ -315,10 +366,10 @@ async function fetchInto(id) {
   if (!url) { inp && inp.focus(); return; }
   note.textContent = "Checking you're not a bot...";
   try {
-    const token = await turnstileToken();
+    const token = await turnstileToken(note);
     note.textContent = "Fetching...";
     const r = await fetch("/api/fetch-text", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({url, token})});
-    try { turnstile.reset(TS.id); } catch (e) {}
+    dropTurnstile();   // tokens are single-use
     if ((r.headers.get("content-type") || "").startsWith("application/pdf")) { setSource(id, await pdfText(await r.arrayBuffer())); note.textContent = "Read the PDF. Check the text, then build your interview."; return; }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { note.textContent = FETCH_ERRORS[j.error && j.error.code] || "Couldn't fetch that page. Paste the text instead."; return; }

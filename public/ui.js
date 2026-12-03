@@ -63,10 +63,13 @@ function ctlLiveHTML() {
     <select class="gc-input" id="k-stt" data-k="sttEngine">${opt([["auto", "Auto (server)"], ["server", "Server (Whisper)"], ["browser", "Browser"]], S.sttEngine)}</select></div>`) : ""}`;
 }
 function voiceFields(voices) {
-  const engine = CFG.tts ? `<div class="field"><label for="k-tts">Voice engine<small>Server uses your TTS endpoint.</small></label>
-    <select class="gc-input" id="k-tts" data-k="ttsEngine">${opt([["auto", "Auto (server)"], ["server", "Server (TTS)"], ["browser", "Browser"]], S.ttsEngine)}</select></div>` : "";
+  const engine = !CFG.tts ? "" : CLOUD()
+    ? `<div class="field"><label for="k-tts">Voice engine<small>Speech key voices the interviewer through your speech provider. Billed to your account.</small></label>
+    <select class="gc-input" id="k-tts" data-k="ttsEngine">${opt([["auto", "Auto (speech key)"], ["server", "Speech key"], ["browser", "Browser"]], S.ttsEngine)}</select></div>`
+    : `<div class="field"><label for="k-tts">Voice engine<small>Server uses your TTS endpoint.</small></label>
+    <select class="gc-input" id="k-tts" data-k="ttsEngine">${opt([["auto", "Auto (server)"], ["server", "Server (TTS)"], ["browser", "Browser"]], S.ttsEngine)}</select></div>`;
   if (useServerTTS()) {
-    const sv = [["auto", "Auto (per interviewer)"]].concat(CFG.ttsVoices.map(v => [v, v]));
+    const names = CFG.ttsVoiceNames || {}, sv = [["auto", "Auto (per interviewer)"]].concat(CFG.ttsVoices.map(v => [v, names[v] || v]));
     return engine + `<div class="field"><label for="k-voice">Voice</label><select class="gc-input" id="k-voice" data-k="ttsVoice">${opt(sv, S.ttsVoice)}</select></div>`;
   }
   return engine + `<div class="field"><label for="k-voice">Voice</label><select class="gc-input" id="k-voice" data-k="voiceURI">${opt(voices, S.voiceURI)}</select></div>`;
