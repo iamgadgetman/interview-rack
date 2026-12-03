@@ -80,6 +80,70 @@ function useKey(k) {
   CFG.aiName = P.aiName; SAMPLE = makeSample(cloudSend);
 }
 
+/* ---------- optional speech key: dictation in any browser, same rules as the AI key ---------- */
+const SKEY_SLOT = "irack:sttkey";   // sessionStorage only, never on the device
+const SPEECH = {
+  groq: {name: "Groq", keyHint: "gsk_...", where: "console.groq.com, under API Keys", base: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"},
+  openai: {name: "OpenAI", keyHint: "sk-...", where: "platform.openai.com, under API keys", base: "https://api.openai.com/v1", model: "whisper-1"},
+};
+const SpeechKey = {
+  get() { try { return JSON.parse(sessionStorage.getItem(SKEY_SLOT)) || null; } catch (e) { return null; } },
+  set(v) { try { sessionStorage.setItem(SKEY_SLOT, JSON.stringify(v)); } catch (e) {} },
+  clear() { try { sessionStorage.removeItem(SKEY_SLOT); } catch (e) {} },
+};
+const speechBase = P => CFG.sttBase || P.base;   // sttBase: local testing against a stand-in only
+function speechErr(status) {
+  return status === 401 || status === 403 ? "Your speech key was rejected. Check it on the Your job tab and enter it again."
+    : status === 429 ? "Your speech provider is rate limited or out of credit. Wait a minute, or type your answer."
+    : "Transcription failed. Try again, or type your answer.";
+}
+// Sends the recording straight from the browser to the visitor's speech provider.
+async function cloudSTT(blob) {
+  const k = SpeechKey.get(); if (!k || !k.key) throw {message: "Add a speech key on the Your job tab first."};
+  const P = SPEECH[k.provider] || SPEECH.groq;
+  const ext = (/(webm|ogg|mp4|mpeg|wav)/.exec(blob.type || "") || ["", "webm"])[1];
+  const fd = new FormData();
+  fd.append("file", blob, "answer." + ext); fd.append("model", P.model); fd.append("language", "en"); fd.append("response_format", "json");
+  const job = JOBS && JOBS[0]; if (job && job.title) fd.append("prompt", "Job interview for the " + String(job.title).slice(0, 120) + " role.");
+  let r;
+  try { r = await fetch(speechBase(P) + "/audio/transcriptions", {method: "POST", headers: {"Authorization": "Bearer " + k.key}, body: fd, referrerPolicy: "no-referrer", credentials: "omit"}); }
+  catch (e) { throw {message: "Couldn't reach your speech provider. Try again, or type your answer."}; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw {message: speechErr(r.status)};
+  return String(j.text || "");
+}
+function useSpeechKey(on) {
+  CFG.stt = !!on; STT_SEND = on ? cloudSTT : sttServer;
+  if (typeof updateMic === "function") updateMic();
+}
+let speechBusy = false, SPROV = "groq";   // SPROV: the provider picked in the card
+function speechCard() {
+  const k = SpeechKey.get(), prov = SPEECH[SPROV] ? SPROV : "groq", P = SPEECH[prov];
+  return `<section class="gc-card card"><h2>Speech key <small>${k ? "in use for this tab" : "optional, for dictation in any browser"}</small></h2>
+    <p class="note">Chrome and Edge can dictate without one. Firefox and Safari need a speech key to dictate. With one, each recorded answer goes to the speech provider you pick.</p>
+    <div class="field"><label for="c-sprov">Speech provider</label>
+      <select class="gc-input" id="c-sprov">${opt(Object.entries(SPEECH).map(([id, p]) => [id, p.name + " (" + p.model + ")"]), prov)}</select></div>
+    <div class="field"><label for="c-skey">Speech API key<small>Create one at ${esc(P.where)}.</small></label>
+      <input id="c-skey" class="gc-input" type="password" autocomplete="off" spellcheck="false" placeholder="${k ? "A key is set. Paste a new one to replace it." : P.keyHint}"></div>
+    <div class="row" style="margin-top:10px"><button class="gc-btn btn" data-act="c-skey-save" ${speechBusy ? "disabled" : ""}>${speechBusy ? "Checking..." : "Use this speech key"}</button>
+      ${k ? '<button class="gc-btn btn" data-act="c-skey-clear">Forget speech key</button>' : ""}<span class="note" id="c-skey-note"></span></div>
+    <p class="note">Your browser sends this key and your recorded answers straight to ${esc(P.name)}. They never reach this site's server. The key lasts until you close this tab, and is never saved on the device, even with Remember on. Transcription is billed to your account.</p>
+  </section>`;
+}
+async function saveSpeechKey() {
+  const prov = $("#c-sprov").value, raw = $("#c-skey").value.trim(), old = SpeechKey.get();
+  const key = raw || (old && old.provider === prov ? old.key : "");
+  if (!key) { $("#c-skey-note").textContent = "Paste your speech API key first."; return; }
+  speechBusy = true; render();
+  let msg;
+  try {   // listing models is free and checks the key without sending audio
+    const r = await fetch(speechBase(SPEECH[prov]) + "/models", {headers: {"Authorization": "Bearer " + key}, referrerPolicy: "no-referrer", credentials: "omit"});
+    if (r.ok) { SpeechKey.set({provider: prov, key}); useSpeechKey(true); msg = "Speech key works."; }
+    else msg = speechErr(r.status);
+  } catch (e) { msg = "Couldn't reach " + SPEECH[prov].name + ". Try again."; }
+  speechBusy = false; render(); $("#c-skey-note").textContent = msg;
+}
+
 /* ---------- intake: the job listing and resume the interview is built from ---------- */
 let INTAKE = {listing: "", provider: "anthropic", model: "", quick: ""};
 let DRAFT = null;          // generated pack waiting for review
@@ -105,11 +169,12 @@ function viewIntake() {
       ${k ? '<button class="gc-btn btn" data-act="c-key-clear">Forget key</button>' : ""}<span class="note" id="c-key-note"></span></div>
     <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>
   </section>
+  ${speechCard()}
   <section class="gc-card card"><h2>About you</h2>
     <div class="field"><label for="k-name">Your name<small>Interviewers greet you by it. Leave blank to skip.</small></label>
       <input id="k-name" class="gc-input" type="text" data-k="name" value="${esc(S.name || "")}" autocomplete="given-name"></div></section>
   <section class="gc-card card"><h2>Privacy <small>nothing is stored on the server</small></h2>
-    <p class="note">Your resume, the listing, your answers and the feedback stay in this browser tab, and are gone when you close it. This site's server only fetches pages you ask it to, and keeps no copy.</p>
+    <p class="note">Your resume, the listing, your answers and the feedback stay in this browser tab, and are gone when you close it. This site's server only fetches pages you ask it to, and keeps no copy. Your AI provider receives the listing, resume and answers; with a speech key, your speech provider receives the recorded answers.</p>
     <div class="field"><label for="c-remember">Remember on this device<small>Keeps your interviews after you close the tab. Turning it off erases that copy.</small></label>
       <input id="c-remember" type="checkbox" ${Local.remember() ? "checked" : ""}></div>
     <div class="row"><button class="gc-btn btn danger" data-act="c-wipe">Wipe everything now</button></div>
@@ -398,6 +463,8 @@ document.addEventListener("click", ev => {
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
   else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); }
+  else if (a === "c-skey-save") saveSpeechKey();
+  else if (a === "c-skey-clear") { SpeechKey.clear(); useSpeechKey(false); render(); }
   else if (a === "c-fetch") fetchInto(el.dataset.for);
   else if (a === "c-build") buildInterview();
   else if (a === "c-use") useDraft();
@@ -418,7 +485,8 @@ document.addEventListener("input", ev => {
 document.addEventListener("change", async ev => {
   if (!CLOUD()) return;
   const t = ev.target;
-  if (t.id === "c-prov") { INTAKE.provider = t.value; INTAKE.model = ""; INTAKE.quick = ""; saveIntakeSoon(); render(); if (t.value === "openrouter") loadModelList(); }
+  if (t.id === "c-sprov") { SPROV = t.value; render(); const k = SpeechKey.get(); if (k && k.provider !== SPROV) $("#c-skey-note").textContent = "Paste a key for " + SPEECH[SPROV].name + ", then press Use this speech key. Until then your " + SPEECH[k.provider].name + " key stays in use."; }
+  else if (t.id === "c-prov") { INTAKE.provider = t.value; INTAKE.model = ""; INTAKE.quick = ""; saveIntakeSoon(); render(); if (t.value === "openrouter") loadModelList(); }
   else if (t.id === "c-remember") { Local.setRemember(t.checked); if (t.checked) Object.entries({settings: S, pool: POOL, intake: INTAKE, resume: {text: RESUME}}).forEach(([k, v]) => Store.save(k, v)); }
   else if (t.id === "c-listing-file" || t.id === "c-resume-file") {
     const id = t.dataset.for, note = $(`#c-${id}-note`), f = t.files && t.files[0]; if (!f) return;
@@ -445,7 +513,7 @@ async function loadModelList() {
   const dl = $("#c-models"); if (dl) dl.innerHTML = MODELS.map(id => `<option value="${esc(id)}">`).join("");
 }
 function wipeAll() {
-  Local.wipe(); Key.clear();
+  Local.wipe(); Key.clear(); SpeechKey.clear();
   location.reload();
 }
 
@@ -456,6 +524,7 @@ async function cloudBoot() {
   Store.loadCloud();
   const d = Local.all().draft; if (d && d.id) DRAFT = d;
   const k = Key.get(); if (k && k.key) useKey(k);
+  const sk = SpeechKey.get(); if (sk && sk.provider) SPROV = sk.provider; useSpeechKey(!!(sk && sk.key));
   applyJob();
   view = SAMPLE && JOBS.length ? "setup" : "intake";
   render();

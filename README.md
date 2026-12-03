@@ -122,7 +122,8 @@ The same app can also run as a public, multi-user site on Cloudflare Workers. `c
 
 The cloud build is built to hold no visitor data:
 - **AI key:** visitors bring their own key, from Anthropic or OpenRouter. The browser calls the provider directly, and the key never reaches the Worker. It is kept only for the tab's lifetime, in `sessionStorage`, and is never saved on the device.
-- **Everything else:** the resume, listing, answers and feedback also live in the tab, and are gone when it closes. "Remember on this device" (off by default) copies them, but not the key, to `localStorage`. Turning it off erases that copy, and "Wipe everything now" clears both.
+- **Speech key (optional):** Chrome and Edge dictate with the browser's own recognition. For Firefox and Safari, a visitor can add a Groq or OpenAI key. Each recorded answer then goes from the browser straight to that provider's Whisper endpoint (`whisper-large-v3-turbo` or `whisper-1`). The key follows the same rules as the AI key: tab only, never saved, never sent to the Worker.
+- **Everything else:** the resume, listing, answers and feedback also live in the tab, and are gone when it closes. "Remember on this device" (off by default) copies them, but not the keys, to `localStorage`. Turning it off erases that copy, and "Wipe everything now" clears both.
 - **The Worker** stores nothing and has Workers Logs turned off. Its only jobs are fetching a page a visitor asks for and searching public job boards.
 
 How the interview is built:
@@ -155,13 +156,13 @@ npx wrangler dev
 3. Check that the `ratelimits` namespace IDs are unused in your account.
 4. `npx wrangler deploy`.
 
-The site's security policy lets the page connect only to itself, `api.anthropic.com`, `openrouter.ai` and Turnstile.
+The site's security policy lets the page connect only to itself, `api.anthropic.com`, `openrouter.ai`, `api.groq.com`, `api.openai.com` and Turnstile.
 
 Some Anthropic organizations block browser calls: those with zero data retention or a customer-managed key. Their keys fail with a clear message, and OpenRouter still works for them.
 
 ## Layout
 
-`server.js` (AI and speech proxy, storage, static files, no npm dependencies) and `public/` (the app). The browser never sees an API key in the Docker build. `jobs/` holds packs baked into the image. `cloud/` is the Cloudflare Worker for the cloud build, `public/vendor/pdfjs/` is pdf.js (Apache-2.0), and `public/vendor/fonts/` holds the UI fonts (SIL Open Font License), so no page loads anything from Google. `test/` runs the server against fake AI providers, and covers pack validation, the Worker's URL safety checks and the job-board converters.
+`server.js` (AI and speech proxy, storage, static files, no npm dependencies) and `public/` (the app). The browser never sees an API key in the Docker build. `jobs/` holds packs baked into the image. `cloud/` is the Cloudflare Worker for the cloud build, `public/vendor/pdfjs/` is pdf.js (Apache-2.0), and `public/vendor/fonts/` holds the UI fonts (SIL Open Font License), so no page loads anything from Google. `test/` runs the server against fake AI providers, and covers pack validation, the Worker's URL safety checks, the job-board converters and the cloud speech key.
 
 ## License
 

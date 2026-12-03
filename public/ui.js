@@ -56,8 +56,11 @@ function ctlLiveHTML() {
   <div class="field"><label for="k-rate">Speaking speed</label><span class="row"><input id="k-rate" type="range" min="0.7" max="1.4" step="0.05" value="${S.rate}" data-k="rate" data-t="num"><span class="out" data-out="rate">${fmtOut("rate", S.rate)}</span></span></div>
   <div class="field"><label for="k-vol">Volume</label><span class="row"><input id="k-vol" type="range" min="0" max="1" step="0.05" value="${S.volume}" data-k="volume" data-t="num"><span class="out" data-out="volume">${fmtOut("volume", S.volume)}</span></span></div>
   <div class="field"><label for="k-al">Start the mic after each question</label><input id="k-al" type="checkbox" data-k="autoListen" ${S.autoListen ? "checked" : ""}></div>
-  ${CFG.stt ? `<div class="field"><label for="k-stt">Speech recognition<small>Server uses your Whisper endpoint and works in any browser.</small></label>
-    <select class="gc-input" id="k-stt" data-k="sttEngine">${opt([["auto", "Auto (server)"], ["server", "Server (Whisper)"], ["browser", "Browser"]], S.sttEngine)}</select></div>` : ""}`;
+  ${CFG.stt ? (CLOUD()
+    ? `<div class="field"><label for="k-stt">Speech recognition<small>Speech key sends your recorded answer to your speech provider and works in any browser. Billed to your account.</small></label>
+    <select class="gc-input" id="k-stt" data-k="sttEngine">${opt([["auto", "Auto (speech key)"], ["server", "Speech key (Whisper)"], ["browser", "Browser"]], S.sttEngine)}</select></div>`
+    : `<div class="field"><label for="k-stt">Speech recognition<small>Server uses your Whisper endpoint and works in any browser.</small></label>
+    <select class="gc-input" id="k-stt" data-k="sttEngine">${opt([["auto", "Auto (server)"], ["server", "Server (Whisper)"], ["browser", "Browser"]], S.sttEngine)}</select></div>`) : ""}`;
 }
 function voiceFields(voices) {
   const engine = CFG.tts ? `<div class="field"><label for="k-tts">Voice engine<small>Server uses your TTS endpoint.</small></label>

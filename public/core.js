@@ -270,6 +270,16 @@ function setTalking(on) { const a = $("#avatar"); if (a) a.classList.toggle("tal
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
 const useServerSTT = () => CFG.stt && canRecord && (S.sttEngine === "server" || S.sttEngine === "auto");
+// Turns a recording into text. The Docker build posts it to its own /api/stt; the cloud build swaps in a call
+// straight to the visitor's speech provider (cloud.js). Throws {message} with words fit for the banner.
+async function sttServer(blob) {
+  let r, j;
+  try { r = await fetch("/api/stt", {method: "POST", headers: {"content-type": blob.type}, body: blob}); j = await r.json(); }
+  catch (e) { throw {message: "Transcription failed. Check the speech server."}; }
+  if (!r.ok) throw {message: "Transcription failed. Check the speech server."};
+  return String(j.text || "");
+}
+let STT_SEND = sttServer;
 const MIC = {
   rec: null, on: false, state: "idle", base: "", fin: "", fails: 0, t0: 0, server: false, busy: false, mr: null, stream: null, chunks: [], ta: null,
   async start() {
@@ -331,11 +341,9 @@ const MIC = {
         if (transcribe && blob.size > 2000) {
           this.busy = true; updateMic();
           try {
-            const r = await fetch("/api/stt", {method: "POST", headers: {"content-type": blob.type}, body: blob});
-            const j = await r.json();
-            if (r.ok && j.text && ta && document.contains(ta)) ta.value = (ta.value.trim() ? ta.value.trimEnd() + " " : "") + j.text;
-            else if (!r.ok) banner("Transcription failed. Check the speech server.");
-          } catch (e) { banner("Transcription failed. Check the speech server."); }
+            const text = (await STT_SEND(blob)).trim();
+            if (text && ta && document.contains(ta)) ta.value = (ta.value.trim() ? ta.value.trimEnd() + " " : "") + text;
+          } catch (e) { banner((e && e.message) || "Transcription failed."); }
           this.busy = false; updateMic();
         }
         resolve();
@@ -358,7 +366,7 @@ function updateMic() {
     MIC.on ? (srv ? "Recording. Press the button or submit to transcribe." : "Listening. Speak your answer.") :
     MIC.state === "insecure" ? "The microphone needs HTTPS or localhost. Serve this app over HTTPS (see the README)." :
     MIC.state === "blocked" ? "Microphone access was denied. Allow it in the browser's site settings." :
-    MIC.state === "network" ? (CLOUD() ? "Browser speech recognition lost its connection. Try again, or type your answer below." : "Browser speech recognition lost its connection. Try again, or configure STT_URL for a local Whisper server.") :
-    (!srv && !SR) ? (CLOUD() ? "This browser has no built-in speech recognition. Type your answer below, or use Chrome or Edge to dictate." : "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge.") :
+    MIC.state === "network" ? (CLOUD() ? "Browser speech recognition lost its connection. Try again, add a speech key on the Your job tab, or type your answer below." : "Browser speech recognition lost its connection. Try again, or configure STT_URL for a local Whisper server.") :
+    (!srv && !SR) ? (CLOUD() ? "This browser has no built-in speech recognition. To dictate, add a speech key (Groq or OpenAI) on the Your job tab, or use Chrome or Edge. You can also type your answer below." : "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge.") :
     "Mic is off. Press the button to dictate.";
 }
