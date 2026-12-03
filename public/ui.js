@@ -58,7 +58,7 @@ function ctlLiveHTML() {
   <div class="field"><label for="k-al">Start the mic after each question</label><input id="k-al" type="checkbox" data-k="autoListen" ${S.autoListen ? "checked" : ""}></div>
   ${CFG.stt ? (CLOUD()
     ? `<div class="field"><label for="k-stt">Speech recognition<small>Speech key sends your recorded answer to your speech provider and works in any browser. Billed to your account.</small></label>
-    <select class="gc-input" id="k-stt" data-k="sttEngine">${opt([["auto", "Auto (speech key)"], ["server", "Speech key (Whisper)"], ["browser", "Browser"]], S.sttEngine)}</select></div>`
+    <select class="gc-input" id="k-stt" data-k="sttEngine">${opt([["auto", "Auto (speech key)"], ["server", "Speech key"], ["browser", "Browser"]], S.sttEngine)}</select></div>`
     : `<div class="field"><label for="k-stt">Speech recognition<small>Server uses your Whisper endpoint and works in any browser.</small></label>
     <select class="gc-input" id="k-stt" data-k="sttEngine">${opt([["auto", "Auto (server)"], ["server", "Server (Whisper)"], ["browser", "Browser"]], S.sttEngine)}</select></div>`) : ""}`;
 }

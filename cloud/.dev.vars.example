@@ -7,5 +7,5 @@ TURNSTILE_SITE_KEY=1x00000000000000000000AA
 # USAJOBS_EMAIL=
 # Optional, local testing only: send Anthropic calls to a stand-in API instead of api.anthropic.com.
 # ANTHROPIC_BASE=http://127.0.0.1:18500
-# Optional, local testing only: send speech-key calls (both providers) to a stand-in OpenAI-style API, e.g. http://127.0.0.1:18501/v1
+# Optional, local testing only: send speech-key calls (all providers) to a stand-in API, e.g. http://127.0.0.1:18501/v1
 # STT_BASE=http://127.0.0.1:18501/v1

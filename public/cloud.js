@@ -82,9 +82,22 @@ function useKey(k) {
 
 /* ---------- optional speech key: dictation in any browser, same rules as the AI key ---------- */
 const SKEY_SLOT = "irack:sttkey";   // sessionStorage only, never on the device
+// Groq and OpenAI share the OpenAI Whisper API; ElevenLabs has its own (xi-api-key header, model_id, language_code).
+const whisper = {
+  path: "/audio/transcriptions",
+  auth: key => ({"Authorization": "Bearer " + key}),
+  form(fd, P, prompt) { fd.append("model", P.model); fd.append("language", "en"); fd.append("response_format", "json"); if (prompt) fd.append("prompt", prompt); },
+};
 const SPEECH = {
-  groq: {name: "Groq", keyHint: "gsk_...", where: "console.groq.com, under API Keys", base: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"},
-  openai: {name: "OpenAI", keyHint: "sk-...", where: "platform.openai.com, under API keys", base: "https://api.openai.com/v1", model: "whisper-1"},
+  groq: {name: "Groq", keyHint: "gsk_...", where: "console.groq.com, under API Keys", base: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo", ...whisper},
+  openai: {name: "OpenAI", keyHint: "sk-...", where: "platform.openai.com, under API keys", base: "https://api.openai.com/v1", model: "whisper-1", ...whisper},
+  elevenlabs: {name: "ElevenLabs", keyHint: "sk_...", where: "elevenlabs.io, under Developers, API Keys", base: "https://api.elevenlabs.io/v1", model: "scribe_v3",
+    path: "/speech-to-text",
+    auth: key => ({"xi-api-key": key}),
+    form(fd, P) { fd.append("model_id", P.model); fd.append("language_code", "en"); fd.append("tag_audio_events", "false"); fd.append("timestamps_granularity", "none"); },
+    // Keys can be limited to some endpoints: one that is valid but may not list models can still transcribe.
+    scoped: body => /missing_permissions/.test(JSON.stringify(body || {})),
+  },
 };
 const SpeechKey = {
   get() { try { return JSON.parse(sessionStorage.getItem(SKEY_SLOT)) || null; } catch (e) { return null; } },
@@ -102,11 +115,10 @@ async function cloudSTT(blob) {
   const k = SpeechKey.get(); if (!k || !k.key) throw {message: "Add a speech key on the Your job tab first."};
   const P = SPEECH[k.provider] || SPEECH.groq;
   const ext = (/(webm|ogg|mp4|mpeg|wav)/.exec(blob.type || "") || ["", "webm"])[1];
-  const fd = new FormData();
-  fd.append("file", blob, "answer." + ext); fd.append("model", P.model); fd.append("language", "en"); fd.append("response_format", "json");
-  const job = JOBS && JOBS[0]; if (job && job.title) fd.append("prompt", "Job interview for the " + String(job.title).slice(0, 120) + " role.");
+  const job = JOBS && JOBS[0], prompt = job && job.title ? "Job interview for the " + String(job.title).slice(0, 120) + " role." : "";
+  const fd = new FormData(); fd.append("file", blob, "answer." + ext); P.form(fd, P, prompt);
   let r;
-  try { r = await fetch(speechBase(P) + "/audio/transcriptions", {method: "POST", headers: {"Authorization": "Bearer " + k.key}, body: fd, referrerPolicy: "no-referrer", credentials: "omit"}); }
+  try { r = await fetch(speechBase(P) + P.path, {method: "POST", headers: P.auth(k.key), body: fd, referrerPolicy: "no-referrer", credentials: "omit"}); }
   catch (e) { throw {message: "Couldn't reach your speech provider. Try again, or type your answer."}; }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw {message: speechErr(r.status)};
@@ -120,7 +132,7 @@ let speechBusy = false, SPROV = "groq";   // SPROV: the provider picked in the c
 function speechCard() {
   const k = SpeechKey.get(), prov = SPEECH[SPROV] ? SPROV : "groq", P = SPEECH[prov];
   return `<section class="gc-card card"><h2>Speech key <small>${k ? "in use for this tab" : "optional, for dictation in any browser"}</small></h2>
-    <p class="note">Chrome and Edge can dictate without one. Firefox and Safari need a speech key to dictate. With one, each recorded answer goes to the speech provider you pick.</p>
+    <p class="note">Chrome and Edge can dictate without one. Firefox and Safari need a speech key (Groq, OpenAI or ElevenLabs) to dictate. With one, each recorded answer goes to the speech provider you pick.</p>
     <div class="field"><label for="c-sprov">Speech provider</label>
       <select class="gc-input" id="c-sprov">${opt(Object.entries(SPEECH).map(([id, p]) => [id, p.name + " (" + p.model + ")"]), prov)}</select></div>
     <div class="field"><label for="c-skey">Speech API key<small>Create one at ${esc(P.where)}.</small></label>
@@ -137,8 +149,11 @@ async function saveSpeechKey() {
   speechBusy = true; render();
   let msg;
   try {   // listing models is free and checks the key without sending audio
-    const r = await fetch(speechBase(SPEECH[prov]) + "/models", {headers: {"Authorization": "Bearer " + key}, referrerPolicy: "no-referrer", credentials: "omit"});
-    if (r.ok) { SpeechKey.set({provider: prov, key}); useSpeechKey(true); msg = "Speech key works."; }
+    const P = SPEECH[prov];
+    const r = await fetch(speechBase(P) + "/models", {headers: P.auth(key), referrerPolicy: "no-referrer", credentials: "omit"});
+    const scoped = !r.ok && P.scoped && P.scoped(await r.json().catch(() => ({})));
+    if (r.ok || scoped) { SpeechKey.set({provider: prov, key}); useSpeechKey(true);
+      msg = scoped ? "Key accepted. It is limited to some endpoints, so it will be fully checked on your first dictated answer." : "Speech key works."; }
     else msg = speechErr(r.status);
   } catch (e) { msg = "Couldn't reach " + SPEECH[prov].name + ". Try again."; }
   speechBusy = false; render(); $("#c-skey-note").textContent = msg;

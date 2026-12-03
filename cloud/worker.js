@@ -9,7 +9,7 @@ const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(bod
 const fail = (status, code, message) => json({ error: { code, message: message || code } }, status);
 
 function csp(env) {
-  const ai = ["https://api.anthropic.com", "https://openrouter.ai", "https://api.groq.com", "https://api.openai.com"];   // AI and speech providers
+  const ai = ["https://api.anthropic.com", "https://openrouter.ai", "https://api.groq.com", "https://api.openai.com", "https://api.elevenlabs.io"];   // AI and speech providers
   if (env.ANTHROPIC_BASE) ai.push(new URL(env.ANTHROPIC_BASE).origin);   // local testing against a stand-in API only
   if (env.STT_BASE) ai.push(new URL(env.STT_BASE).origin);
   return [

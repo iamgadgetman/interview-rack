@@ -367,6 +367,6 @@ function updateMic() {
     MIC.state === "insecure" ? "The microphone needs HTTPS or localhost. Serve this app over HTTPS (see the README)." :
     MIC.state === "blocked" ? "Microphone access was denied. Allow it in the browser's site settings." :
     MIC.state === "network" ? (CLOUD() ? "Browser speech recognition lost its connection. Try again, add a speech key on the Your job tab, or type your answer below." : "Browser speech recognition lost its connection. Try again, or configure STT_URL for a local Whisper server.") :
-    (!srv && !SR) ? (CLOUD() ? "This browser has no built-in speech recognition. To dictate, add a speech key (Groq or OpenAI) on the Your job tab, or use Chrome or Edge. You can also type your answer below." : "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge.") :
+    (!srv && !SR) ? (CLOUD() ? "This browser has no built-in speech recognition. To dictate, add a speech key (Groq, OpenAI or ElevenLabs) on the Your job tab, or use Chrome or Edge. You can also type your answer below." : "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge.") :
     "Mic is off. Press the button to dictate.";
 }
