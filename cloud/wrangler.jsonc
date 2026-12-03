@@ -12,8 +12,9 @@
   // No Workers Logs or traces: the Worker must not keep anything about visitors' requests.
   "observability": { "enabled": false },
   "vars": {
-    // Turnstile's public always-pass test sitekey. Replace with the real sitekey before deploying.
-    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA"
+    // The deployed site's Turnstile sitekey (public). Self-hosters: replace it with your own.
+    // .dev.vars swaps in Cloudflare's always-pass test sitekey for wrangler dev.
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGdsU9pbc5oQ9Sqn"
     // Secrets (wrangler secret put): TURNSTILE_SECRET_KEY, and optionally USAJOBS_API_KEY + USAJOBS_EMAIL.
   },
   // Per-IP limits. Limits are per Cloudflare location and approximate. namespace_id must be unique in the account.

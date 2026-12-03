@@ -1,5 +1,7 @@
 # Copy to .dev.vars for `wrangler dev`. These are Cloudflare's public Turnstile test keys (always pass).
 TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+# Overrides the real sitekey in wrangler.jsonc, so the widget works on localhost.
+TURNSTILE_SITE_KEY=1x00000000000000000000AA
 # Optional: USAJOBS search (request a key at developer.usajobs.gov).
 # USAJOBS_API_KEY=
 # USAJOBS_EMAIL=
