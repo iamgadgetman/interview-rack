@@ -3,3 +3,5 @@ node_modules/
 data/
 *.bak-*
 *.sync-conflict-*
+.dev.vars
+.wrangler/

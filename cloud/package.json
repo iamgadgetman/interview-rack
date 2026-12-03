@@ -1,0 +1,14 @@
+{
+  "name": "interview-rack-cloud",
+  "private": true,
+  "type": "module",
+  "description": "Cloud build of Interview Rack: a Cloudflare Worker serving ../public. See the README's Cloud build section.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.157.0"
+  },
+  "license": "AGPL-3.0-only"
+}

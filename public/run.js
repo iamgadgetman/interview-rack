@@ -1,8 +1,14 @@
 /* ---------- interview run ---------- */
-const persona = () => PERSONAS.find(p => p.id === (run ? run.pid : S.persona)) || PERSONAS[1];
+const persona = () => PERSONAS.find(p => p.id === (run ? run.pid : S.persona)) || PERSONAS[1] || PERSONAS[0];
+// What the interview is for, in prompts. The Docker build is about network engineering; the cloud build is about the visitor's job.
+const roleOf = sc => CLOUD() && sc && sc.title ? "the " + sc.title + " role" : "a network engineering role";
 const errCopy = e => {
   const c = e && e.code;
   return c === "rate_limited" ? `${AIC()} is rate limited right now. Wait a minute, then retry.`
+    : c === "bad_key" ? "Your AI key was rejected. Check it on the Your job tab and enter it again."
+    : c === "cors_blocked" ? "Your Anthropic organization does not allow calls from a browser (zero-retention and customer-key organizations block them). Use a key from another organization, or OpenRouter."
+    : c === "no_credits" ? "Your AI account is out of credit or hit its spend limit. Add credit with your provider, then retry."
+    : c === "no_key" ? "Add your AI key on the Your job tab first."
     : c === "sampling_disabled" ? "The server's AI provider is not set up or rejected the key. Check the LLM_ settings."
     : c === "invalid_json" ? `${AIC()}'s reply could not be read. Retry.`
     : `Couldn't reach ${AI()}. Retry in a moment.`;
@@ -119,7 +125,7 @@ function followPrompt(g) {
   const job = !run.scen ? "" : run.scen.job
     ? `\nThis interview is for a real opening the candidate is preparing for. Tie follow-ups to it where it fits, and when an answer falls short of a stated requirement, probe that gap directly:\n${scenText(run.scen)}\n`
     : `\nYou work at ${run.scen.company}, and this interview is for this opening (fictional, but treat it as real). Tie follow-ups to this environment where it fits:\n${scenText(run.scen)}\n`;
-  return `You are ${p.name}, ${p.role}, in a live mock interview for a network engineering role. Your style: ${p.style}.${job}
+  return `You are ${p.name}, ${p.role}, in a live mock interview for ${roleOf(run.scen)}. Your style: ${p.style}.${job}
 Candidate background (use it to make follow-ups specific, never to invent facts): ${candidate()}
 Section: ${secName(g.s)}. What a strong answer to the original question covers (private, never reveal it): ${g.k}
 
@@ -263,7 +269,7 @@ async function makeSummary(se) {
   const real = se.scenario && se.scenario.job;
   const lines = se.groups.filter(g => g.fb).map(g => `- [${secName(g.s)}] "${g.q}" score ${g.fb.score}: ${g.fb.verdict}${real && (g.fb.gaps || []).length ? " Gaps: " + g.fb.gaps.join("; ") : ""}`).join("\n");
   try {
-    const r = await SAMPLE.json(`You are ${se.personaName} summarizing a mock network engineering interview for the candidate${se.scenario ? ", for the " + se.scenario.title + " role at " + se.scenario.company + (se.scenario.industry ? " (" + se.scenario.industry + ")" : "") : ""}. Per-question results:\n${lines}\n\nReply with only JSON: {"headline":"one or two sentence overall read, direct and specific","strengths":["up to 3 short items"],"focus":["up to 3 short, concrete things to practice next, naming sections or topics${se.scenario && se.scenario.job ? ", and the listing requirements the answers left least supported" : ""}"]}`,
+    const r = await SAMPLE.json(`You are ${se.personaName} summarizing a mock ${CLOUD() ? "" : "network engineering "}interview for the candidate${se.scenario ? ", for the " + se.scenario.title + " role at " + se.scenario.company + (se.scenario.industry ? " (" + se.scenario.industry + ")" : "") : ""}. Per-question results:\n${lines}\n\nReply with only JSON: {"headline":"one or two sentence overall read, direct and specific","strengths":["up to 3 short items"],"focus":["up to 3 short, concrete things to practice next, naming sections or topics${se.scenario && se.scenario.job ? ", and the listing requirements the answers left least supported" : ""}"]}`,
       {modelTier: "quick", cache: false, signal: fbAbort ? fbAbort.signal : undefined});
     const arr = (a, n) => Array.isArray(a) ? a.map(String).slice(0, n) : [];
     se.summary = {headline: String(r.headline || ""), strengths: arr(r.strengths, 3), focus: arr(r.focus, 3)};

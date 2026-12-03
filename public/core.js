@@ -15,8 +15,10 @@ let SCEN = null;        // current made-up job listing
 let view = "setup";
 let run = null;
 let rv = null;          // session shown in review
-let SAMPLE = null;      // set when the server has a working AI provider
+let SAMPLE = null;      // set when an AI provider is reachable (the server's, or the visitor's own key in the cloud build)
 let CFG = {ai: false, aiName: "the AI", stt: false, tts: false, ttsVoices: []};
+// The cloud build (Cloudflare Worker) answers /api/config with mode "cloud": no server storage, the visitor's own AI key.
+const CLOUD = () => CFG.mode === "cloud";
 // The AI's name in UI copy ("Claude", or "the AI" for other providers); AIC() starts a sentence with it.
 const AI = () => CFG.aiName || "the AI";
 const AIC = () => AI().charAt(0).toUpperCase() + AI().slice(1);
@@ -31,10 +33,12 @@ const activeJob = () => JOBS.find(j => j.id === S.job) || null;
 // Swap the active pack into the shared lists in place, so every view and the question queue see it.
 function applyJob() {
   const j = activeJob();
-  SECTIONS.splice(0, SECTIONS.length, ...(j ? j.sections : []), ...BASE.sections);
-  PERSONAS.splice(0, PERSONAS.length, ...BASE.personas, ...(j ? j.personas : []));
-  BUILTIN.splice(0, BUILTIN.length, ...BASE.questions, ...(j ? j.questions.map(([id, s, d, q, k]) => ({id, s, d, q, k})) : []));
-  if (!PERSONAS.some(p => p.id === S.persona)) S.persona = DEFAULTS.persona;
+  // In the cloud build the built-in bank is an optional "Network engineering" pack; with no job it is always on.
+  const bank = !CLOUD() || !j || S.bank !== false;
+  SECTIONS.splice(0, SECTIONS.length, ...(j ? j.sections : []), ...(bank ? BASE.sections : []));
+  PERSONAS.splice(0, PERSONAS.length, ...(bank ? BASE.personas : []), ...(j ? j.personas : []));
+  BUILTIN.splice(0, BUILTIN.length, ...(bank ? BASE.questions : []), ...(j ? j.questions.map(([id, s, d, q, k]) => ({id, s, d, q, k})) : []));
+  if (!PERSONAS.some(p => p.id === S.persona)) S.persona = (PERSONAS.find(p => p.id === DEFAULTS.persona) || PERSONAS[0]).id;
 }
 // The pack's listing in the same shape as a generated scenario; `job` marks it as a real opening.
 function jobScen(j) {
@@ -52,8 +56,15 @@ function parseLoose(text) {
   for (const x of tries) { if (!x) continue; try { return JSON.parse(x); } catch (e) {} }
   throw {code: "invalid_json", message: "The AI's reply was not valid JSON.", text: t};
 }
-function makeSample() {
-  const call = async (prompt, opts = {}) => {
+// send(prompt, opts) returns the reply text. The default goes through this server; the cloud build passes its own.
+function makeSample(send = serverSend) {
+  // Smaller models sometimes return malformed JSON; one fresh try usually fixes it.
+  return {json: async (p, o = {}) => {
+    try { return parseLoose(await send(p, o)); }
+    catch (e) { if (e.code !== "invalid_json") throw e; return parseLoose(await send(p, o)); }
+  }};
+}
+async function serverSend(prompt, opts = {}) {
     let r;
     try {
       r = await fetch("/api/ai", {method: "POST", headers: {"content-type": "application/json"},
@@ -62,12 +73,6 @@ function makeSample() {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw {code: (j.error && j.error.code) || "upstream_error", message: (j.error && j.error.message) || ""};
     return j.text;
-  };
-  // Smaller models sometimes return malformed JSON; one fresh try usually fixes it.
-  return {json: async (p, o = {}) => {
-    try { return parseLoose(await call(p, o)); }
-    catch (e) { if (e.code !== "invalid_json") throw e; return parseLoose(await call(p, o)); }
-  }};
 }
 
 /* ---------- storage: JSON files on the server, localStorage as a backup ---------- */
@@ -76,6 +81,7 @@ const Store = {
   lsGet(k) { try { return JSON.parse(localStorage.getItem("irack:" + k)); } catch (e) { return null; } },
   lsSet(k, v) { try { localStorage.setItem("irack:" + k, JSON.stringify(v)); } catch (e) {} },
   save(id, obj) {
+    if (CLOUD()) { Local.put(id, obj); return Promise.resolve(); }
     if (id.startsWith("s_")) { const a = (this.lsGet("sessions") || []).filter(x => x.id !== id); a.push(obj); this.lsSet("sessions", a); }
     else this.lsSet(id, obj);
     const prev = this.chain[id] || Promise.resolve();
@@ -86,10 +92,12 @@ const Store = {
     this.chain[id] = p; return p;
   },
   async del(id) {
+    if (CLOUD()) return Local.drop(id);
     if (id.startsWith("s_")) this.lsSet("sessions", (this.lsGet("sessions") || []).filter(x => x.id !== id));
     try { await fetch("/api/store/" + id, {method: "DELETE"}); } catch (e) {}
   },
   async loadAll() {
+    if (CLOUD()) return this.loadCloud();
     let settings = this.lsGet("settings"), pool = this.lsGet("pool"), resume = this.lsGet("resume"), scen = this.lsGet("scenario");
     const sess = new Map((this.lsGet("sessions") || []).map(x => [x.id, x]));
     try {
@@ -105,9 +113,22 @@ const Store = {
     if (resume && typeof resume.text === "string") RESUME = resume.text;
     if (scen && scen.company) SCEN = scen;
     HIST = [...sess.values()].sort((a, b) => b.ts - a.ts);
+  },
+  // Cloud build: everything lives in this tab (sessionStorage), or on this device too if the visitor opted in.
+  loadCloud() {
+    const docs = Local.all(), sess = [];
+    for (const [id, v] of Object.entries(docs)) {
+      if (id === "settings") S = {...DEFAULTS, ...v}; else if (id === "pool") POOL = {excluded: [], starred: [], custom: [], ...v};
+      else if (id === "resume" && v && typeof v.text === "string") RESUME = v.text; else if (id === "scenario" && v && v.company) SCEN = v;
+      else if (id === "intake") INTAKE = {...INTAKE, ...v}; else if (id === "pack" && v && v.id) JOBS = [v];
+      else if (id.startsWith("s_")) sess.push(v);
+    }
+    HIST = sess.sort((a, b) => b.ts - a.ts);
   }
 };
 /* ---------- candidate and scenario context for prompts ---------- */
+// Packs with an interviewer of their own may have dropped the built-in ones (cloud build), so fall back to whoever exists.
+const anyPersona = () => PERSONAS.find(x => x.id === S.persona) || PERSONAS[1] || PERSONAS[0];
 const candidate = () => RESUME.trim() ? "Full resume (the only source of facts about the candidate):\n" + RESUME.trim()
   : PROFILE.trim() ? PROFILE.trim()
   : "No resume was provided. Treat the candidate as an experienced network engineer, and do not invent employers, projects or numbers for them.";
@@ -182,6 +203,11 @@ function savePool() { return Store.save("pool", POOL); }
 
 /* ---------- speech output: browser voices or an OpenAI-compatible TTS server ---------- */
 const useServerTTS = () => CFG.tts && (S.ttsEngine === "server" || (S.ttsEngine === "auto" && CFG.tts));
+// Turns one sentence into an audio Blob. The Docker build asks its own /api/tts; the cloud build swaps in a call
+// straight to the visitor's voice provider (cloud.js).
+const ttsServer = (text, voice, speed) => fetch("/api/tts", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({text, voice, speed})})
+  .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); });
+let TTS_FETCH = ttsServer;
 const TTS = {
   ok: "speechSynthesis" in window, voices: [], gen: 0, audio: null,
   load() {
@@ -200,7 +226,7 @@ const TTS = {
     setTalking(false);
   },
   speak(text, done, persona) {
-    const p = persona || PERSONAS.find(x => x.id === S.persona) || PERSONAS[1];
+    const p = persona || anyPersona();
     if (!S.speak) { done && done(); return; }
     this.cancel();
     const g = this.gen;
@@ -227,14 +253,13 @@ const TTS = {
     const voices = CFG.ttsVoices.length ? CFG.ttsVoices : ["alloy"];
     const voice = S.ttsVoice && S.ttsVoice !== "auto" && voices.includes(S.ttsVoice) ? S.ttsVoice : voices[wrapIdx(p.voiceIdx, voices.length)];
     const speed = Math.min(2, Math.max(0.5, p.rate * S.rate));
-    const fetchPart = i => fetch("/api/tts", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({text: parts[i], voice, speed})})
-      .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(b => URL.createObjectURL(b)).catch(() => null);
+    const fetchPart = i => TTS_FETCH(parts[i], voice, speed).then(b => URL.createObjectURL(b)).catch(() => null);
     let i = 0, pending = fetchPart(0);
     const step = async () => {
       if (g !== this.gen) return;
       if (i >= parts.length) { setTalking(false); done && done(); return; }
       const url = await pending; if (g !== this.gen) return;
-      if (!url) { banner("The speech server did not answer. Falling back to browser voices."); this.speakBrowser(parts.slice(i), g, done, p); return; }
+      if (!url) { banner(CLOUD() ? "Your voice provider did not answer. Using the browser's voice instead." : "The speech server did not answer. Falling back to browser voices."); this.speakBrowser(parts.slice(i), g, done, p); return; }
       const cur = i++; if (i < parts.length) pending = fetchPart(i);
       const a = new Audio(url); a.volume = S.volume; this.audio = a;
       const after = () => { URL.revokeObjectURL(url); step(); };
@@ -249,6 +274,16 @@ function setTalking(on) { const a = $("#avatar"); if (a) a.classList.toggle("tal
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
 const useServerSTT = () => CFG.stt && canRecord && (S.sttEngine === "server" || S.sttEngine === "auto");
+// Turns a recording into text. The Docker build posts it to its own /api/stt; the cloud build swaps in a call
+// straight to the visitor's speech provider (cloud.js). Throws {message} with words fit for the banner.
+async function sttServer(blob) {
+  let r, j;
+  try { r = await fetch("/api/stt", {method: "POST", headers: {"content-type": blob.type}, body: blob}); j = await r.json(); }
+  catch (e) { throw {message: "Transcription failed. Check the speech server."}; }
+  if (!r.ok) throw {message: "Transcription failed. Check the speech server."};
+  return String(j.text || "");
+}
+let STT_SEND = sttServer;
 const MIC = {
   rec: null, on: false, state: "idle", base: "", fin: "", fails: 0, t0: 0, server: false, busy: false, mr: null, stream: null, chunks: [], ta: null,
   async start() {
@@ -310,11 +345,9 @@ const MIC = {
         if (transcribe && blob.size > 2000) {
           this.busy = true; updateMic();
           try {
-            const r = await fetch("/api/stt", {method: "POST", headers: {"content-type": blob.type}, body: blob});
-            const j = await r.json();
-            if (r.ok && j.text && ta && document.contains(ta)) ta.value = (ta.value.trim() ? ta.value.trimEnd() + " " : "") + j.text;
-            else if (!r.ok) banner("Transcription failed. Check the speech server.");
-          } catch (e) { banner("Transcription failed. Check the speech server."); }
+            const text = (await STT_SEND(blob)).trim();
+            if (text && ta && document.contains(ta)) ta.value = (ta.value.trim() ? ta.value.trimEnd() + " " : "") + text;
+          } catch (e) { banner((e && e.message) || "Transcription failed."); }
           this.busy = false; updateMic();
         }
         resolve();
@@ -337,7 +370,7 @@ function updateMic() {
     MIC.on ? (srv ? "Recording. Press the button or submit to transcribe." : "Listening. Speak your answer.") :
     MIC.state === "insecure" ? "The microphone needs HTTPS or localhost. Serve this app over HTTPS (see the README)." :
     MIC.state === "blocked" ? "Microphone access was denied. Allow it in the browser's site settings." :
-    MIC.state === "network" ? "Browser speech recognition lost its connection. Try again, or configure STT_URL for a local Whisper server." :
-    (!srv && !SR) ? "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge." :
+    MIC.state === "network" ? (CLOUD() ? "Browser speech recognition lost its connection. Try again, add a speech key on the Your job tab, or type your answer below." : "Browser speech recognition lost its connection. Try again, or configure STT_URL for a local Whisper server.") :
+    (!srv && !SR) ? (CLOUD() ? "This browser has no built-in speech recognition. To dictate, add a speech key (Groq, OpenAI or ElevenLabs) on the Your job tab, or use Chrome or Edge. You can also type your answer below." : "This browser has no built-in speech recognition (Firefox). Configure STT_URL (see the README) or use Chrome or Edge.") :
     "Mic is off. Press the button to dictate.";
 }

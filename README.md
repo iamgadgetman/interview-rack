@@ -116,9 +116,53 @@ The **Question pool** tab lets you exclude or star built-in questions, add your 
 
 Settings, your question tweaks and every session (answers and feedback) are JSON files in `/data/store`. Back up the volume to keep history. The store has no per-user separation, so treat one deployment as one person.
 
+## Cloud build
+
+The same app can also run as a public, multi-user site on Cloudflare Workers. `cloud/` holds the Worker. It serves `public/`, and the browser switches to cloud mode when `/api/config` says `"mode": "cloud"`. The Docker build is unaffected.
+
+The cloud build is built to hold no visitor data:
+- **AI key:** visitors bring their own key, from Anthropic or OpenRouter. The browser calls the provider directly, and the key never reaches the Worker. It is kept only for the tab's lifetime, in `sessionStorage`, and is never saved on the device.
+- **Speech key (optional):** Chrome and Edge dictate with the browser's own recognition. For Firefox and Safari, a visitor can add a Groq, OpenAI or ElevenLabs key. Each recorded answer then goes from the browser straight to that provider's speech-to-text endpoint (`whisper-large-v3-turbo`, `whisper-1` or `scribe_v3`). The same key also voices the interviewer, instead of the browser's built-in voice: ElevenLabs (`eleven_flash_v2_5`, with the account's own voice list), OpenAI (`gpt-4o-mini-tts`) or Groq (`canopylabs/orpheus-v1-english`). The key follows the same rules as the AI key: tab only, never saved, never sent to the Worker.
+- **Everything else:** the resume, listing, answers and feedback also live in the tab, and are gone when it closes. "Remember on this device" (off by default) copies them, but not the keys, to `localStorage`. Turning it off erases that copy, and "Wipe everything now" clears both.
+- **The Worker** stores nothing and has Workers Logs turned off. The hosted site's privacy page is `public/privacy.html` (served at `/privacy`, linked only in cloud mode); edit or drop it if you host your own. Its only jobs are fetching a page a visitor asks for and searching public job boards.
+
+How the interview is built:
+1. The visitor pastes a job listing, gives its URL, or uploads it. The resume works the same way.
+2. Files are read in the browser and never uploaded: PDF through the vendored pdf.js, `.docx` through the browser's own unzip, and plain text.
+3. One model call turns the listing and resume into a job pack: an interviewer, sections and 12 questions. The pack is checked by the same validator as server packs (`public/pack.js`), and shown for review before the interview starts.
+4. The built-in question bank becomes an optional "Network engineering" pack.
+
+Worker endpoints:
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/fetch-text` | Returns a page as text, or a PDF's bytes for the browser to read. Requires a Turnstile token and is rate-limited per IP. The check appears under the Fetch button only when Cloudflare needs a click. Allows https only, public hosts only (checked through DNS and again after every redirect), 1 MB and 10 seconds. If a site refuses automated access, the visitor is asked to paste the text instead. |
+| `GET /api/company-jobs?company=&city=` | Looks the company up on its public Greenhouse, Lever and Ashby job boards. |
+| `GET /api/usajobs?title=&city=&radius=` | Searches USAJOBS. Enabled only when the `USAJOBS_API_KEY` and `USAJOBS_EMAIL` secrets are set. |
+
+The Find a job tab shows these results, plus search links to Indeed, LinkedIn and Google. More sources can be added through `SOURCES` in `public/cloud.js`.
+
+**Run it locally:**
+
+```sh
+cd cloud
+cp .dev.vars.example .dev.vars    # Cloudflare's public Turnstile test keys
+npx wrangler dev
+```
+
+**Deploy:**
+1. Create a Turnstile widget, and put its sitekey in `TURNSTILE_SITE_KEY` in `cloud/wrangler.jsonc`.
+2. `npx wrangler secret put TURNSTILE_SECRET_KEY`. Optionally add the two USAJOBS secrets the same way.
+3. Check that the `ratelimits` namespace IDs are unused in your account.
+4. `npx wrangler deploy`.
+
+The site's security policy lets the page connect only to itself, `api.anthropic.com`, `openrouter.ai`, `api.groq.com`, `api.openai.com`, `api.elevenlabs.io` and Turnstile.
+
+Some Anthropic organizations block browser calls: those with zero data retention or a customer-managed key. Their keys fail with a clear message, and OpenRouter still works for them.
+
 ## Layout
 
-`server.js` (AI and speech proxy, storage, static files, no npm dependencies) and `public/` (the app). The browser never sees an API key. `jobs/` holds packs baked into the image; `test/` runs the server against fake AI providers.
+`server.js` (AI and speech proxy, storage, static files, no npm dependencies) and `public/` (the app). The browser never sees an API key in the Docker build. `jobs/` holds packs baked into the image. `cloud/` is the Cloudflare Worker for the cloud build, `public/vendor/pdfjs/` is pdf.js (Apache-2.0), and `public/vendor/fonts/` holds the UI fonts (SIL Open Font License), so no page loads anything from Google. `test/` runs the server against fake AI providers, and covers pack validation, the Worker's URL safety checks, the job-board converters and the cloud speech key.
 
 ## License
 
