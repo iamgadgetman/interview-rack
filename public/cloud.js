@@ -231,7 +231,7 @@ function viewIntake() {
     <p class="note">Your resume, the listing, your answers and the feedback stay in this browser tab, and are gone when you close it. This site's server only fetches pages you ask it to, and keeps no copy. Your AI provider receives the listing, resume and answers; with a speech key, your speech provider receives the recorded answers and the interviewer's lines.</p>
     <div class="field"><label for="c-remember">Remember on this device<small>Keeps your interviews after you close the tab. Turning it off erases that copy.</small></label>
       <input id="c-remember" type="checkbox" ${Local.remember() ? "checked" : ""}></div>
-    <div class="row"><button class="gc-btn btn danger" data-act="c-wipe">Wipe everything now</button></div>
+    <div class="row"><button class="gc-btn btn danger" data-act="c-wipe">Wipe everything now</button><a class="note" href="/privacy">Privacy policy</a></div>
   </section></div>
   <div>
   ${sourceCard("listing", "Job listing", "the opening you want to practice for", INTAKE.listing, "Paste the job listing here.")}
@@ -586,6 +586,8 @@ function wipeAll() {
 /* ---------- boot (cloud) ---------- */
 async function cloudBoot() {
   CFG.aiName = "the AI";
+  const foot = document.querySelector(".foot");
+  if (foot && !foot.querySelector('a[href="/privacy"]')) foot.insertAdjacentHTML("beforeend", '<a class="gc-by" href="/privacy">Privacy</a>');
   JOBS = [];
   Store.loadCloud();
   const d = Local.all().draft; if (d && d.id) DRAFT = d;
