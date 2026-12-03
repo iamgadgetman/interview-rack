@@ -349,7 +349,8 @@ function viewFind() {
     <div class="field"><label for="f-city">City<small>Optional.</small></label><input id="f-city" class="gc-input" value="${esc(q.city)}" placeholder="e.g. Denver, CO"></div>
     <div class="field"><label for="f-radius">Within</label><select class="gc-input" id="f-radius">${opt([["10", "10 miles"], ["25", "25 miles"], ["50", "50 miles"], ["100", "100 miles"]], q.radius)}</select></div>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="f-search">Search</button><span class="note">${esc(f.msg)}</span></div>
-    <h4>Search these sites</h4><div class="row">${LINKS.map(l => `<a class="gc-btn btn" href="${esc(l.url(q))}" target="_blank" rel="noopener noreferrer">${l.name}</a>`).join("")}</div>
+    ${SOURCES.some(s => s.enabled()) ? `<p class="note">Search checks ${SOURCES.filter(s => s.enabled()).map(s => esc(s.name)).join(", ")} and shows the results here.</p>` : ""}
+    <h4>${SOURCES.some(s => s.enabled()) ? "Or search these sites" : "Search these sites"}</h4><div class="row">${LINKS.map(l => `<a class="gc-btn btn" href="${esc(l.url(q))}" target="_blank" rel="noopener noreferrer">${l.name}</a>`).join("")}</div>
     <p class="note">They open in a new tab. Find a listing, then copy its address or text into the Job listing box on the Your job tab.${SOURCES.some(s => s.enabled()) ? "" : " Fill in the title and city first so the links search for them."}</p>`
   : `<div class="field"><label for="f-company">Company<small>Checks the company's Greenhouse, Lever and Ashby job boards.</small></label><input id="f-company" class="gc-input" value="${esc(f.company.name)}" placeholder="e.g. Cloudflare"></div>
     <div class="field"><label for="f-ccity">City<small>Optional. Only shows jobs whose location mentions it.</small></label><input id="f-ccity" class="gc-input" value="${esc(f.company.city)}"></div>
