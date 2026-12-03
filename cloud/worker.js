@@ -16,8 +16,8 @@ function csp(env) {
     "script-src 'self' https://challenges.cloudflare.com",
     "frame-src https://challenges.cloudflare.com",
     `connect-src 'self' ${ai.join(" ")}`,
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",   // inline style attributes in the UI; Google Fonts CSS
-    "font-src https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline'",   // inline style attributes in the UI
+    "font-src 'self'",
     "img-src 'self' data:",
     "worker-src 'self'",                                               // pdf.js worker
     "media-src 'self' blob:",

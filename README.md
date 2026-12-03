@@ -155,13 +155,13 @@ npx wrangler dev
 3. Check that the `ratelimits` namespace IDs are unused in your account.
 4. `npx wrangler deploy`.
 
-The site's security policy lets the page connect only to itself, `api.anthropic.com`, `openrouter.ai` and Turnstile. It also loads the UI fonts from Google Fonts.
+The site's security policy lets the page connect only to itself, `api.anthropic.com`, `openrouter.ai` and Turnstile.
 
 Some Anthropic organizations block browser calls: those with zero data retention or a customer-managed key. Their keys fail with a clear message, and OpenRouter still works for them.
 
 ## Layout
 
-`server.js` (AI and speech proxy, storage, static files, no npm dependencies) and `public/` (the app). The browser never sees an API key in the Docker build. `jobs/` holds packs baked into the image. `cloud/` is the Cloudflare Worker for the cloud build, and `public/vendor/pdfjs/` is pdf.js (Apache-2.0). `test/` runs the server against fake AI providers, and covers pack validation, the Worker's URL safety checks and the job-board converters.
+`server.js` (AI and speech proxy, storage, static files, no npm dependencies) and `public/` (the app). The browser never sees an API key in the Docker build. `jobs/` holds packs baked into the image. `cloud/` is the Cloudflare Worker for the cloud build, `public/vendor/pdfjs/` is pdf.js (Apache-2.0), and `public/vendor/fonts/` holds the UI fonts (SIL Open Font License), so no page loads anything from Google. `test/` runs the server against fake AI providers, and covers pack validation, the Worker's URL safety checks and the job-board converters.
 
 ## License
 
