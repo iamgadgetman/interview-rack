@@ -4,6 +4,10 @@
   "name": "interview-rack-cloud",
   "main": "worker.js",
   "compatibility_date": "2026-11-01",
+  // Serve only on the custom domain: the Turnstile widget doesn't allow the workers.dev hostname.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "interview.gadgetcraft.cloud", "custom_domain": true }],
   "assets": {
     "directory": "../public",
     "binding": "ASSETS",

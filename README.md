@@ -154,7 +154,8 @@ npx wrangler dev
 1. Create a Turnstile widget, and put its sitekey in `TURNSTILE_SITE_KEY` in `cloud/wrangler.jsonc`.
 2. `npx wrangler secret put TURNSTILE_SECRET_KEY`. Optionally add the two USAJOBS secrets the same way.
 3. Check that the `ratelimits` namespace IDs are unused in your account.
-4. `npx wrangler deploy`.
+4. Set `routes` in `cloud/wrangler.jsonc` to your own hostname (a zone in the same Cloudflare account). The workers.dev URL and preview URLs are off, since the Turnstile widget only allows your hostname.
+5. `npx wrangler deploy`.
 
 The site's security policy lets the page connect only to itself, `api.anthropic.com`, `openrouter.ai`, `api.groq.com`, `api.openai.com`, `api.elevenlabs.io` and Turnstile.
 
