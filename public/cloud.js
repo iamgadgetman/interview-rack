@@ -144,14 +144,22 @@ const VOICES = {
       return Object.keys(out).length ? out : null;
     }},
 };
+// The provider's own words about a failed request (Groq and OpenAI: error.message, ElevenLabs: detail), fit for the banner.
+function providerSaid(P, key, status, body) {
+  const d = body && body.detail, m = (body && body.error && body.error.message) || (Array.isArray(d) ? d[0] && d[0].msg : d && d.message) || d;
+  if (typeof m !== "string" || !m.trim()) return `${P.name} returned error ${status}.`;
+  const s = m.split(key).join("[your key]").replace(/\s+/g, " ").trim().slice(0, 300);
+  return `${P.name} said: ${s}${/[.!?]$/.test(s) ? "" : "."}`;
+}
 let VOICE_LIST = null;   // the voice list in use for this tab's speech key
 async function cloudTTS(text, voice, speed) {
-  const k = SpeechKey.get(); if (!k || !k.key) throw new Error("no speech key");
+  const k = SpeechKey.get(); if (!k || !k.key) throw {message: "There is no speech key in this tab."};
   const P = SPEECH[k.provider], V = VOICES[k.provider];
   const q = V.req(P, k.key, text, voice, speed);
-  const r = await fetch(q.url, {method: "POST", headers: q.headers, body: JSON.stringify(q.body), referrerPolicy: "no-referrer", credentials: "omit"});
-  if (!r.ok) throw new Error(String(r.status));
-  return r.blob();
+  const lost = () => { throw {message: `Couldn't reach ${P.name}.`}; };
+  const r = await fetch(q.url, {method: "POST", headers: q.headers, body: JSON.stringify(q.body), referrerPolicy: "no-referrer", credentials: "omit"}).catch(lost);
+  if (!r.ok) throw {message: providerSaid(P, k.key, r.status, await r.json().catch(() => null))};
+  return r.blob().catch(lost);
 }
 function setVoices(list) {
   VOICE_LIST = list; CFG.ttsVoices = Object.keys(list); CFG.ttsVoiceNames = list;

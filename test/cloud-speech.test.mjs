@@ -84,6 +84,28 @@ test("cloudTTS asks each provider for one sentence with the visitor's key; Eleve
   } finally { srv.close(); }
 });
 
+test("cloudTTS reports what the provider said went wrong, without the key", async () => {
+  let reply;
+  const srv = http.createServer((req, res) => { req.resume(); res.writeHead(reply[0], { "content-type": "application/json" }); res.end(reply[1]); });
+  await new Promise(r => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${srv.address().port}/v1`;
+  const fails = async (provider, status, body, sttBase = base) => {
+    reply = [status, typeof body === "string" ? body : JSON.stringify(body)];
+    const c = loadCloud({ sttBase }), t = c.__t;
+    t.SpeechKey.set({ provider, key: "test-not-a-key" });
+    return t.cloudTTS("Hello.", "troy", 1).then(() => assert.fail("should reject"), e => e.message);
+  };
+  try {
+    assert.equal(await fails("groq", 400, { error: { message: "The model requires terms acceptance." } }), "Groq said: The model requires terms acceptance.");
+    assert.equal(await fails("elevenlabs", 401, { detail: { status: "quota_exceeded", message: "This request exceeds your quota" } }), "ElevenLabs said: This request exceeds your quota.");
+    assert.equal(await fails("elevenlabs", 422, { detail: [{ msg: "field required" }] }), "ElevenLabs said: field required.");
+    assert.equal(await fails("openai", 401, { error: { message: "Bad key test-not-a-key" } }), "OpenAI said: Bad key [your key].");
+    assert.equal(await fails("openai", 500, "<html>oops</html>"), "OpenAI returned error 500.");
+    assert.ok((await fails("openai", 400, { error: { message: "x".repeat(5000) } })).length < 350);
+    assert.equal(await fails("groq", 200, "", "http://127.0.0.1:1/v1"), "Couldn't reach Groq.");
+  } finally { srv.close(); }
+});
+
 test("cloudSTT posts the recording to the provider with the visitor's key and returns the text", async () => {
   const seen = [];
   const srv = http.createServer((req, res) => {
