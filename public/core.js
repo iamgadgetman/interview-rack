@@ -253,13 +253,14 @@ const TTS = {
     const voices = CFG.ttsVoices.length ? CFG.ttsVoices : ["alloy"];
     const voice = S.ttsVoice && S.ttsVoice !== "auto" && voices.includes(S.ttsVoice) ? S.ttsVoice : voices[wrapIdx(p.voiceIdx, voices.length)];
     const speed = Math.min(2, Math.max(0.5, p.rate * S.rate));
-    const fetchPart = i => TTS_FETCH(parts[i], voice, speed).then(b => URL.createObjectURL(b)).catch(() => null);
+    let why = "";   // cloud build: what the visitor's voice provider said went wrong
+    const fetchPart = i => TTS_FETCH(parts[i], voice, speed).then(b => URL.createObjectURL(b)).catch(e => { why = (e && e.message) || ""; return null; });
     let i = 0, pending = fetchPart(0);
     const step = async () => {
       if (g !== this.gen) return;
       if (i >= parts.length) { setTalking(false); done && done(); return; }
       const url = await pending; if (g !== this.gen) return;
-      if (!url) { banner(CLOUD() ? "Your voice provider did not answer. Using the browser's voice instead." : "The speech server did not answer. Falling back to browser voices."); this.speakBrowser(parts.slice(i), g, done, p); return; }
+      if (!url) { banner(CLOUD() ? (why || "Your voice provider did not answer.") + " Using the browser's voice instead." : "The speech server did not answer. Falling back to browser voices."); this.speakBrowser(parts.slice(i), g, done, p); return; }
       const cur = i++; if (i < parts.length) pending = fetchPart(i);
       const a = new Audio(url); a.volume = S.volume; this.audio = a;
       const after = () => { URL.revokeObjectURL(url); step(); };
