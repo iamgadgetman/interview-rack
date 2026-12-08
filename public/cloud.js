@@ -45,14 +45,29 @@ const PROVIDERS = {
     },
     text: j => String(((j.choices || [])[0] || {}).message && j.choices[0].message.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim(),
   },
+  // Plan credits: the server holds the model and the Anthropic key; the visitor's sign-in cookie is the credential.
+  gadgetcraft: {
+    name: "GadgetCraft (plan credits)", aiName: "Claude", keyHint: "", main: "main", quick: "quick", account: true, credentials: "include",
+    req(_k, tier, prompt, max) {
+      return {url: CFG.gcApi + "/v1/web/messages", headers: {"content-type": "application/json"},
+        body: {tier, max_tokens: max, messages: [{role: "user", content: prompt}]}};
+    },
+    text: j => (j.content || []).filter(b => b.type === "text").map(b => b.text).join(""),
+  },
 };
 const Key = {
   get() { try { return JSON.parse(sessionStorage.getItem(KEY_SLOT)) || null; } catch (e) { return null; } },
   set(v) { try { sessionStorage.setItem(KEY_SLOT, JSON.stringify(v)); } catch (e) {} },
   clear() { try { sessionStorage.removeItem(KEY_SLOT); } catch (e) {} },
 };
-function errFromStatus(status, body) {
+function errFromStatus(status, body, opts = {}) {
   const msg = String(body && body.error && (body.error.message || body.error.type) || "");
+  if (opts.account) {   // GadgetCraft plan credits: the cookie, not a key, is what can be wrong
+    if (status === 401) return "signed_out";
+    if (status === 402 || (body && body.error && body.error.type === "needs_plan")) return "needs_plan";
+    if (status === 429) return /monthly quota/i.test(msg) ? "no_credits" : "rate_limited";
+    return "upstream_error";
+  }
   if (status === 401 && /CORS requests are not allowed/i.test(msg)) return "cors_blocked";
   if (status === 401 || status === 403) return "bad_key";
   if (status === 402 || /credit balance|insufficient credit/i.test(msg)) return "no_credits";
@@ -61,16 +76,19 @@ function errFromStatus(status, body) {
 }
 // Calls the provider straight from the browser with the visitor's key.
 async function cloudSend(prompt, opts = {}) {
-  const k = Key.get(); if (!k || !k.key) throw {code: "no_key", message: "no key"};
-  const P = PROVIDERS[k.provider] || PROVIDERS.anthropic;
-  const model = opts.modelTier === "quick" ? (k.quick || k.model || P.quick || P.main) : (k.model || P.main);
+  const k = Key.get(); if (!k) throw {code: "no_key", message: "no key"};
+  const P = PROVIDERS[k.provider] || PROVIDERS.anthropic, acct = !!P.account;
+  if (!acct && !k.key) throw {code: "no_key", message: "no key"};
+  const model = acct ? (opts.modelTier === "quick" ? P.quick : P.main)
+    : opts.modelTier === "quick" ? (k.quick || k.model || P.quick || P.main) : (k.model || P.main);
   const q = P.req(k.key, model, prompt, opts.maxTokens || 2500);
   let r;
-  try { r = await fetch(q.url, {method: "POST", headers: q.headers, body: JSON.stringify(q.body), signal: opts.signal, referrerPolicy: "no-referrer", credentials: "omit"}); }
+  try { r = await fetch(q.url, {method: "POST", headers: q.headers, body: JSON.stringify(q.body), signal: opts.signal, referrerPolicy: "no-referrer", credentials: P.credentials || "omit"}); }
   catch (e) { throw {code: opts.signal && opts.signal.aborted ? "cancelled" : "upstream_error", message: String(e)}; }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw {code: errFromStatus(r.status, j), message: String(j.error && j.error.message || r.status)};
-  if (j.error) throw {code: errFromStatus(+j.error.code || 0, j), message: String(j.error.message || "")};   // OpenRouter mid-generation errors arrive as 200
+  const fail = (code, m) => { const e = {code, message: m}; if (acct) e.account = true; return e; };
+  if (!r.ok) throw fail(errFromStatus(r.status, j, {account: acct}), String(j.error && j.error.message || r.status));
+  if (j.error) throw fail(errFromStatus(+j.error.code || (acct && j.error.type === "rate_limit_error" ? 429 : 0), j, {account: acct}), String(j.error.message || ""));   // OpenRouter mid-generation errors arrive as 200
   const text = P.text(j);
   if (!text.trim()) throw {code: "empty_completion", message: "empty reply"};
   return text;
@@ -218,7 +236,7 @@ function viewIntake() {
   return `<div class="cols"><div>
   <section class="gc-card card"><h2>Your AI key <small>${k ? "in use for this tab" : "needed for the interview"}</small></h2>
     <div class="field"><label for="c-prov">Provider</label>
-      <select class="gc-input" id="c-prov">${opt(Object.entries(PROVIDERS).map(([id, p]) => [id, p.name]), prov)}</select></div>
+      <select class="gc-input" id="c-prov">${opt(Object.entries(PROVIDERS).filter(([, p]) => !p.account).map(([id, p]) => [id, p.name]), prov)}</select></div>
     <div class="field"><label for="c-key">API key<small>${prov === "openrouter" ? 'Create one at openrouter.ai, under Keys.' : 'Create one at console.anthropic.com, under API keys.'}</small></label>
       <input id="c-key" class="gc-input" type="password" autocomplete="off" spellcheck="false" placeholder="${k ? "A key is set. Paste a new one to replace it." : P.keyHint}"></div>
     <details ${prov === "openrouter" ? "open" : ""}><summary class="muted" style="cursor:pointer;font-size:13.5px">Models</summary>
