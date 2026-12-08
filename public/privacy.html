@@ -31,7 +31,7 @@
 </ul>
 
 <h2>What GadgetCraft's server does</h2>
-<p>The site runs on a Cloudflare Worker. It has no database, keeps no copy of what passes through it, and has request logging turned off. It does three things:</p>
+<p>The site runs on a Cloudflare Worker. This site's Worker has no database, keeps no copy of what passes through it, and has request logging turned off. It does three things:</p>
 <ul>
 <li><strong>Fetches a page you ask for.</strong> When you press Fetch, the address you typed goes to the server, which downloads that page or PDF and sends its text back to you. The site you named sees a request from Cloudflare, not from your address.</li>
 <li><strong>Searches job boards.</strong> On the Find a job tab, the company name, job title and city you enter are sent to Greenhouse, Lever and Ashby (public company job boards) and to USAJOBS.</li>
@@ -56,7 +56,7 @@
 <ul>
 <li>your sign-in email, plan and credit use, so it can tell what you can spend;</li>
 <li>a sign-in session cookie on gadgetcraft.cloud, kept for longer if you tick "Stay signed in";</li>
-<li>to stop code guessing, a scrambled (hashed) form of your network address with each sign-in code and wrong attempt, cleared within a day.</li>
+<li>to stop code guessing, a scrambled (hashed) form of your network address with each sign-in code and wrong attempt, cleared after about a day.</li>
 </ul></li>
 <li><strong>Your interview text</strong> (the job listing, your resume, your answers and the questions) goes from your browser to GadgetCraft, which passes it to the AI provider (Anthropic) and doesn't store it.</li>
 <li>The <a href="https://gadgetcraft.cloud/privacy" rel="noopener">GadgetCraft privacy policy</a> covers your account.</li>

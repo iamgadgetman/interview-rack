@@ -17,7 +17,7 @@ function loadCloud(cfg = {}, fetchImpl = fetch) {
     fetch: fetchImpl, FormData, Blob, JSON, String, Object, console };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(new URL("../public/cloud.js", import.meta.url), "utf8") +
-    "\n;globalThis.__t = {Key, PROVIDERS, cloudSend, errFromStatus};", ctx);
+    "\n;globalThis.__t = {Key, PROVIDERS, cloudSend, errFromStatus, GC};", ctx);
   return ctx;
 }
 // A stand-in GadgetCraft API: answers with whatever `reply` says and records what it was sent.
@@ -94,6 +94,8 @@ test("401, 402 and quota 429 map to signed_out, needs_plan and no_credits; anthr
   assert.equal(e(429, { error: { type: "rate_limit_error", message: "You have used your monthly quota" } }, A), "no_credits");
   assert.equal(e(429, { error: { type: "rate_limit_error", message: "slow down" } }, A), "rate_limited");
   assert.equal(e(403, { error: "bad_origin" }, A), "upstream_error");
+  assert.equal(e(401, {}, A), "upstream_error", "a 401 that does not say signed_out is not a sign-out");
+  assert.equal(e(401, { error: "something_else" }, A), "upstream_error");
   assert.equal(e(400, { error: { type: "invalid_request_error" } }, A), "upstream_error");
   // existing mapping, no third argument
   assert.equal(e(401, {}), "bad_key"); assert.equal(e(403, {}), "bad_key");
@@ -244,14 +246,17 @@ test("sign-in sends the email with a login bot check, then the code with stay; e
     assert.equal(c.tsCalls[0].action, "login");
     assert.deepEqual(seen[1].body, { email: "me@example.com", turnstile: "ts-token" }); assert.equal(seen[1].url, "/v1/auth/start");
     assert.equal(t.GC.step, "code"); assert.equal(t.GC.email, "me@example.com");
-    c.el("c-gc-code").value = "123456"; c.el("c-gc-stay").checked = true;
+    t.INTAKE.provider = "gadgetcraft"; const codeView = t.viewIntake(); t.INTAKE.provider = "anthropic";
+    assert.match(codeView, /id="c-gc-code"/); assert.doesNotMatch(codeView, /inputmode="numeric"/);
+    assert.match(codeView, /id="c-gc-code"[^>]*inputmode="text"[^>]*autocapitalize="characters"[^>]*autocomplete="one-time-code"[^>]*spellcheck="false"/);
+    c.el("c-gc-code").value = "ABCD-EFGH"; c.el("c-gc-stay").checked = true;
     await t.gcConfirm();
     assert.equal(note(), "That code is wrong or has expired.");
     await t.gcConfirm();
     assert.equal(note(), "Too many wrong codes. Wait an hour, or ask for a new code from another network.");
     assert.equal(t.GC.me, null);
     await t.gcConfirm();
-    assert.equal(seen[4].url, "/v1/auth/confirm"); assert.deepEqual(seen[4].body, { email: "me@example.com", code: "123456", stay: true });
+    assert.equal(seen[4].url, "/v1/auth/confirm"); assert.deepEqual(seen[4].body, { email: "me@example.com", code: "ABCD-EFGH", stay: true });
     assert.equal(t.GC.me.email, ME.email);
     t.Key.set({ provider: "gadgetcraft" });
     await t.gcSignOut();
@@ -300,7 +305,7 @@ test("privacy page is true with and without a GadgetCraft sign-in", () => {
     if (qual) assert.match(text, qual); else assert.doesNotMatch(text, claim, String(claim));
   }
   assert.match(text, /unless you choose GadgetCraft credits/);
-  assert.match(text, /cookie/); assert.match(text, /Stay signed in/); assert.match(text, /hashed/); assert.match(text, /cleared within a day/);
+  assert.match(text, /cookie/); assert.match(text, /Stay signed in/); assert.match(text, /hashed/); assert.match(text, /cleared after about a day/);
   assert.match(text, /Delete your account at gadgetcraft\.cloud\/account|delete your account at gadgetcraft\.cloud\/account/);
   assert.match(text, /Last updated 2026-12-07/);
   assert.match(text, /doesn't store it/, "the pass-through line stays");
@@ -347,4 +352,32 @@ test("a double click on Email me a code sends one request, and the button is dis
     assert.equal(seen.length, 1);
     assert.equal(t.GC.busy, false); assert.equal(t.GC.step, "code");
   });
+});
+
+test("a 401 or 402 mid-interview resets the signed-in state; a successful send marks credits stale", async () => {
+  for (const [status, body, code, step] of [
+    [401, { error: "signed_out" }, "signed_out", "email"],
+    [402, { type: "error", error: { type: "needs_plan", message: "x" } }, "needs_plan", "code"],
+  ]) {
+    await withApi({ status, body: JSON.stringify(body) }, async base => {
+      const c = loadCloud({ gcApi: base }), GC = c.__t.GC;
+      c.__t.Key.set({ provider: "gadgetcraft" });
+      Object.assign(GC, { me: { email: "me@example.com", tier: "pro" }, known: true, step: "code" });
+      await assert.rejects(c.__t.cloudSend("hi"), e => e.code === code);
+      assert.equal(GC.me, null); assert.equal(GC.known, false); assert.equal(GC.step, step);
+    });
+  }
+  await withApi(OK, async base => {
+    const c = loadCloud({ gcApi: base }), GC = c.__t.GC;
+    c.__t.Key.set({ provider: "gadgetcraft" });
+    Object.assign(GC, { me: { email: "me@example.com", tier: "pro" }, known: true });
+    assert.equal(await c.__t.cloudSend("hi"), "ok");
+    assert.equal(GC.known, false); assert.equal(GC.me.email, "me@example.com", "the cached account stays until the re-check");
+  });
+  // an ordinary provider's failure leaves the account state alone
+  const c = loadCloud({}, async () => ({ ok: false, status: 401, json: async () => ({}) }));
+  c.__t.Key.set({ provider: "anthropic", key: "test-not-a-key" });
+  Object.assign(c.__t.GC, { me: { email: "x" }, known: true });
+  await assert.rejects(c.__t.cloudSend("hi"), e => e.code === "bad_key");
+  assert.ok(c.__t.GC.me && c.__t.GC.known);
 });

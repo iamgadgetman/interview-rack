@@ -63,7 +63,7 @@ const Key = {
 function errFromStatus(status, body, opts = {}) {
   const msg = String(body && body.error && (body.error.message || body.error.type) || "");
   if (opts.account) {   // GadgetCraft plan credits: the cookie, not a key, is what can be wrong
-    if (status === 401) return "signed_out";
+    if (status === 401) return body && body.error === "signed_out" ? "signed_out" : "upstream_error";
     if (status === 402 || (body && body.error && body.error.type === "needs_plan")) return "needs_plan";
     if (status === 429) return /monthly quota/i.test(msg) ? "no_credits" : "rate_limited";
     return "upstream_error";
@@ -86,11 +86,20 @@ async function cloudSend(prompt, opts = {}) {
   try { r = await fetch(q.url, {method: "POST", headers: q.headers, body: JSON.stringify(q.body), signal: opts.signal, referrerPolicy: "no-referrer", credentials: P.credentials || "omit"}); }
   catch (e) { throw {code: opts.signal && opts.signal.aborted ? "cancelled" : "upstream_error", message: String(e)}; }
   const j = await r.json().catch(() => ({}));
-  const fail = (code, m) => { const e = {code, message: m}; if (acct) e.account = true; return e; };
+  const fail = (code, m) => {
+    const e = {code, message: m};
+    if (acct) {
+      e.account = true;
+      // the sign-in or plan changed mid-interview: make the Your job card re-check /v1/me
+      if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") GC.step = "email"; }
+    }
+    return e;
+  };
   if (!r.ok) throw fail(errFromStatus(r.status, j, {account: acct}), String(j.error && j.error.message || r.status));
   if (j.error) throw fail(errFromStatus(+j.error.code || (acct && j.error.type === "rate_limit_error" ? 429 : 0), j, {account: acct}), String(j.error.message || ""));   // OpenRouter mid-generation errors arrive as 200
   const text = P.text(j);
   if (!text.trim()) throw {code: "empty_completion", message: "empty reply"};
+  if (acct) GC.known = false;   // credits left changes with every send: refresh it the next time the card renders
   return text;
 }
 function useKey(k) {
@@ -269,7 +278,7 @@ function gcCard() {
     <div class="row"><a class="gc-btn gc-btn--primary btn pri" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Upgrade</a>
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button></div>`;
   else if (GC.step === "code") body = `<div class="field"><label for="c-gc-code">Code<small>We emailed a code to ${esc(GC.email)}.</small></label>
-      <input id="c-gc-code" class="gc-input" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false"></div>
+      <input id="c-gc-code" class="gc-input" type="text" inputmode="text" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false"></div>
     <div class="field"><label for="c-gc-stay">Stay signed in on this device</label><input id="c-gc-stay" type="checkbox"></div>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-confirm" ${busy}>Sign in</button>
       <button class="gc-btn btn" data-act="c-gc-back" ${busy}>Use another email</button></div>`;
@@ -347,7 +356,7 @@ function viewIntake() {
   <section class="gc-card card"><h2>About you</h2>
     <div class="field"><label for="k-name">Your name<small>Interviewers greet you by it. Leave blank to skip.</small></label>
       <input id="k-name" class="gc-input" type="text" data-k="name" value="${esc(S.name || "")}" autocomplete="given-name"></div></section>
-  <section class="gc-card card"><h2>Privacy <small>nothing is stored on the server</small></h2>
+  <section class="gc-card card"><h2>Privacy <small>nothing is stored on this site's server</small></h2>
     <p class="note">Your resume, the listing, your answers and the feedback stay in this browser tab, and are gone when you close it. This site's server only fetches pages you ask it to, and keeps no copy. Your AI provider receives the listing, resume and answers; with a speech key, your speech provider receives the recorded answers and the interviewer's lines.</p>
     <div class="field"><label for="c-remember">Remember on this device<small>Keeps your interviews after you close the tab. Turning it off erases that copy.</small></label>
       <input id="c-remember" type="checkbox" ${Local.remember() ? "checked" : ""}></div>
