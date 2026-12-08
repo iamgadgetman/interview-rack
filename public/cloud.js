@@ -78,7 +78,7 @@ function errFromStatus(status, body, opts = {}) {
 async function cloudSend(prompt, opts = {}) {
   const k = Key.get(); if (!k) throw {code: "no_key", message: "no key"};
   const P = PROVIDERS[k.provider] || PROVIDERS.anthropic, acct = !!P.account;
-  if (!acct && !k.key) throw {code: "no_key", message: "no key"};
+  if (acct ? !CFG.gcApi : !k.key) throw {code: "no_key", message: "no key"};
   const model = acct ? (opts.modelTier === "quick" ? P.quick : P.main)
     : opts.modelTier === "quick" ? (k.quick || k.model || P.quick || P.main) : (k.model || P.main);
   const q = P.req(k.key, model, prompt, opts.maxTokens || 2500);
@@ -231,13 +231,96 @@ let buildBusy = false, keyBusy = false;
 const saveIntakeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("intake", INTAKE), 500); }; })();
 const saveResumeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("resume", {text: RESUME, ts: Date.now()}), 500); }; })();
 
+// A provider is offered only when it can be used: GadgetCraft needs the API address from /api/config.
+const provOk = id => !!PROVIDERS[id] && (!PROVIDERS[id].account || !!CFG.gcApi);
+// The provider the card shows: the key in use, else the last pick, else the default.
+function cardProv() {
+  const k = Key.get(), p = (k && k.provider) || INTAKE.provider || "anthropic";
+  return provOk(p) ? p : "anthropic";
+}
+
+/* ---------- GadgetCraft sign-in (plan credits): an emailed code, then the account cookie ---------- */
+const GC = {me: null, step: "email", email: "", known: false, busy: false};
+const GC_ACCOUNT = "https://gadgetcraft.cloud/account";
+const gcFetch = (path, body) => fetch(CFG.gcApi + path, body === undefined ? {credentials: "include", referrerPolicy: "no-referrer"}
+  : {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body), credentials: "include", referrerPolicy: "no-referrer"});
+// The signed-in account (/v1/me), or null when signed out or unreachable.
+async function gcMe() {
+  if (!CFG.gcApi) return null;
+  try { const r = await gcFetch("/v1/me"); if (!r.ok) return null; const j = await r.json(); return j && j.email ? j : null; }
+  catch (e) { return null; }
+}
+function gcCard() {
+  const me = GC.me, busy = GC.busy ? "disabled" : "";
+  let body;
+  if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
+      <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
+  else if (me) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(errCopy({code: "needs_plan"}))}</p>
+    <div class="row"><a class="gc-btn gc-btn--primary btn pri" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Upgrade</a>
+      <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button></div>`;
+  else if (GC.step === "code") body = `<div class="field"><label for="c-gc-code">Code<small>We emailed a code to ${esc(GC.email)}.</small></label>
+      <input id="c-gc-code" class="gc-input" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false"></div>
+    <div class="field"><label for="c-gc-stay">Stay signed in on this device</label><input id="c-gc-stay" type="checkbox"></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-confirm" ${busy}>Sign in</button>
+      <button class="gc-btn btn" data-act="c-gc-back" ${busy}>Use another email</button></div>`;
+  else body = `<div class="field"><label for="c-gc-email">Email<small>Sign in to your GadgetCraft account with a code sent to this address.</small></label>
+      <input id="c-gc-email" class="gc-input" type="email" autocomplete="email" spellcheck="false" value="${esc(GC.email)}"></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-start" ${busy}>Email me a code</button></div>`;
+  return `${body}<p class="note" id="c-gc-note"></p>
+    <p class="note" id="c-key-note"></p>
+    <p class="note">Your interview text goes from your browser to GadgetCraft, which passes it to Anthropic and keeps no copy. Credits come from your GadgetCraft plan.</p>`;
+}
+const GC_ERRORS = {bad_code: "That code is wrong or has expired.", too_many_tries: "Too many wrong codes. Wait an hour, or ask for a new code from another network.",
+  bad_email: "That email address doesn't look right."};
+async function gcStart() {
+  const inp = $("#c-gc-email"), email = inp ? inp.value.trim() : "", note = () => $("#c-gc-note");
+  if (!email) { note().textContent = "Enter your email address."; return; }
+  GC.email = email; note().textContent = "Checking you're not a bot...";
+  let msg = "";
+  try {
+    const token = await turnstileToken(note(), "login");
+    note().textContent = "Sending a code...";
+    const r = await gcFetch("/v1/auth/start", {email, turnstile: token});
+    dropTurnstile();   // tokens are single-use
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { GC.step = "code"; render(); msg = "Check your email for the code."; }
+    else msg = j.error === "turnstile" ? FETCH_ERRORS.turnstile : GC_ERRORS[j.error] || "Couldn't send a code. Try again.";
+  } catch (e) { msg = (e && e.message) || "Couldn't reach GadgetCraft. Try again."; }
+  note().textContent = msg;
+}
+async function gcConfirm() {
+  const code = ($("#c-gc-code") || {}).value || "", stay = !!($("#c-gc-stay") || {}).checked, note = () => $("#c-gc-note");
+  if (!code.trim()) { note().textContent = "Enter the code from the email."; return; }
+  GC.busy = true; render();
+  let msg = "";
+  try {
+    const r = await gcFetch("/v1/auth/confirm", {email: GC.email, code: code.trim(), stay});
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.me) { GC.me = j.me; GC.step = "email"; GC.known = true; msg = j.me.tier ? "Signed in." : ""; }
+    else msg = GC_ERRORS[j.error] || "Couldn't sign in. Try again.";
+  } catch (e) { msg = "Couldn't reach GadgetCraft. Try again."; }
+  GC.busy = false; render(); note().textContent = msg;
+}
+async function gcSignOut() {
+  GC.busy = true; render();
+  try { await gcFetch("/v1/auth/logout", {}); } catch (e) {}
+  GC.me = null; GC.step = "email"; GC.busy = false;
+  const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
+  render();
+}
+async function useGadgetCraft() {
+  if (!CFG.gcApi) return;
+  await checkKey({provider: "gadgetcraft"}, "GadgetCraft is in use for this tab.");
+}
+
 function viewIntake() {
-  const k = Key.get(), prov = (k && k.provider) || INTAKE.provider || "anthropic", P = PROVIDERS[prov];
+  const k = Key.get(), prov = cardProv(), P = PROVIDERS[prov], acct = !!P.account;
   return `<div class="cols"><div>
-  <section class="gc-card card"><h2>Your AI key <small>${k ? "in use for this tab" : "needed for the interview"}</small></h2>
+  <section class="gc-card card"><h2>${acct ? "Your AI" : "Your AI key"} <small>${k && k.provider === prov ? "in use for this tab" : "needed for the interview"}</small></h2>
     <div class="field"><label for="c-prov">Provider</label>
-      <select class="gc-input" id="c-prov">${opt(Object.entries(PROVIDERS).filter(([, p]) => !p.account).map(([id, p]) => [id, p.name]), prov)}</select></div>
-    <div class="field"><label for="c-key">API key<small>${prov === "openrouter" ? 'Create one at openrouter.ai, under Keys.' : 'Create one at console.anthropic.com, under API keys.'}</small></label>
+      <select class="gc-input" id="c-prov">${opt(Object.entries(PROVIDERS).filter(([id]) => provOk(id)).map(([id, p]) => [id, p.name]), prov)}</select></div>
+    ${acct ? gcCard() : `<div class="field"><label for="c-key">API key<small>${prov === "openrouter" ? 'Create one at openrouter.ai, under Keys.' : 'Create one at console.anthropic.com, under API keys.'}</small></label>
       <input id="c-key" class="gc-input" type="password" autocomplete="off" spellcheck="false" placeholder="${k ? "A key is set. Paste a new one to replace it." : P.keyHint}"></div>
     <details ${prov === "openrouter" ? "open" : ""}><summary class="muted" style="cursor:pointer;font-size:13.5px">Models</summary>
       <div class="field"><label for="c-model">Main model<small>Feedback and the interview build.</small></label>
@@ -247,7 +330,7 @@ function viewIntake() {
       <datalist id="c-models"></datalist></details>
     <div class="row" style="margin-top:10px"><button class="gc-btn gc-btn--primary btn pri" data-act="c-key-save" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use this key"}</button>
       ${k ? '<button class="gc-btn btn" data-act="c-key-clear">Forget key</button>' : ""}<span class="note" id="c-key-note"></span></div>
-    <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>
+    <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>`}
   </section>
   ${speechCard()}
   <section class="gc-card card"><h2>About you</h2>
@@ -292,6 +375,7 @@ function draftHTML() {
 }
 function afterIntake() {
   const k = Key.get(); if (k && (k.provider || INTAKE.provider) === "openrouter") loadModelList();
+  if (cardProv() === "gadgetcraft" && !GC.known) { GC.known = true; gcMe().then(me => { GC.me = me; if (view === "intake") render(); }); }
 }
 
 /* ---------- reading text from files and pages ---------- */
@@ -363,7 +447,8 @@ function loadTurnstile() {
 function dropTurnstile() { if (TS.id !== null) { try { turnstile.remove(TS.id); } catch (e) {} TS.id = null; } }
 // A fresh widget for each fetch, placed under the note of the card that asked, so a checkbox challenge is on screen.
 // It stays invisible unless Cloudflare needs a click. Every outcome settles the promise, so the note never hangs.
-async function turnstileToken(note) {
+// `action` (optional) is checked by the server that verifies the token; page fetches send none.
+async function turnstileToken(note, action) {
   await loadTurnstile();
   dropTurnstile();
   let box = document.getElementById("c-ts");
@@ -371,11 +456,12 @@ async function turnstileToken(note) {
   note.after(box); box.hidden = false;
   return new Promise((resolve, reject) => {
     const fail = msg => { box.hidden = true; dropTurnstile(); reject(new Error(msg)); };
-    TS.id = turnstile.render(box, {sitekey: CFG.turnstileSiteKey, theme: "dark", appearance: "interaction-only", retry: "never",
+    const again = action ? "Try again." : "Press Fetch to try again.";
+    TS.id = turnstile.render(box, {sitekey: CFG.turnstileSiteKey, theme: "dark", appearance: "interaction-only", retry: "never", ...(action ? {action} : {}),
       callback: t => { box.hidden = true; resolve(t); },
-      "error-callback": code => { fail(`The bot check failed${code ? " (" + String(code).slice(0, 12) + ")" : ""}. Press Fetch to try again, or paste the text instead.`); return true; },
-      "timeout-callback": () => fail("The bot check timed out. Press Fetch to try again."),
-      "unsupported-callback": () => fail("This browser can't run the bot check. Paste the text instead."),
+      "error-callback": code => { fail(`The bot check failed${code ? " (" + String(code).slice(0, 12) + ")" : ""}. ${action ? again : "Press Fetch to try again, or paste the text instead."}`); return true; },
+      "timeout-callback": () => fail("The bot check timed out. " + again),
+      "unsupported-callback": () => fail(action ? "This browser can't run the bot check." : "This browser can't run the bot check. Paste the text instead."),
       "before-interactive-callback": () => box.scrollIntoView({block: "nearest", behavior: "smooth"}),
     });
   });
@@ -555,6 +641,11 @@ document.addEventListener("click", ev => {
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
   else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); }
+  else if (a === "c-gc-start") gcStart();
+  else if (a === "c-gc-confirm") gcConfirm();
+  else if (a === "c-gc-back") { GC.step = "email"; render(); }
+  else if (a === "c-gc-use") useGadgetCraft();
+  else if (a === "c-gc-out") gcSignOut();
   else if (a === "c-skey-save") saveSpeechKey();
   else if (a === "c-skey-clear") { SpeechKey.clear(); useSpeechKey(false); render(); }
   else if (a === "c-fetch") fetchInto(el.dataset.for);
@@ -594,9 +685,12 @@ async function saveKey() {
   const note = () => $("#c-key-note");
   if (!key) { note().textContent = "Paste your API key first."; return; }
   if (prov === "openrouter" && !INTAKE.model) { note().textContent = "Pick a main model for OpenRouter (open Models)."; return; }
-  const k = {provider: prov, key, model: INTAKE.model, quick: INTAKE.quick};
-  const prev = old; Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = "Key works."; }
+  await checkKey({provider: prov, key, model: INTAKE.model, quick: INTAKE.quick}, "Key works.");
+}
+// Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
+async function checkKey(k, okMsg) {
+  const prev = Key.get(); Key.set(k); keyBusy = true; render();
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;
@@ -617,7 +711,11 @@ async function cloudBoot() {
   JOBS = [];
   Store.loadCloud();
   const d = Local.all().draft; if (d && d.id) DRAFT = d;
-  const k = Key.get(); if (k && k.key) useKey(k);
+  const k = Key.get();
+  if (k && PROVIDERS[k.provider] && PROVIDERS[k.provider].account) {   // plan credits: only while signed in with a plan
+    GC.me = await gcMe(); GC.known = !!CFG.gcApi;
+    if (GC.me && GC.me.tier) useKey(k); else Key.clear();
+  } else if (k && k.key) useKey(k);
   const sk = SpeechKey.get(); if (sk && sk.provider) SPROV = sk.provider; useSpeechKey(!!(sk && sk.key));
   applyJob();
   view = SAMPLE && JOBS.length ? "setup" : "intake";
