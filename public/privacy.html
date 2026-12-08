@@ -17,10 +17,10 @@
 <main class="policy">
 <section class="gc-card card">
 <h1>Privacy</h1>
-<p class="note">For the hosted Interview Rack at interview.gadgetcraft.cloud, run by GadgetCraft. Last updated 2026-12-03. If you run your own copy from the source code, this page doesn't apply to it.</p>
+<p class="note">For the hosted Interview Rack at interview.gadgetcraft.cloud, run by GadgetCraft. Last updated 2026-12-07. If you run your own copy from the source code, this page doesn't apply to it.</p>
 
 <h2>The short version</h2>
-<p>GadgetCraft stores nothing about you. Your resume, the job listing, your answers, the feedback and your API keys stay in your browser. The AI and speech companies you pick get what they need to do their part, under their own privacy policies.</p>
+<p>Unless you sign in to use GadgetCraft credits, GadgetCraft stores nothing about you; if you do, it keeps only what the section on GadgetCraft credits below lists. Your resume, the job listing, your answers, the feedback and your API keys stay in your browser. The AI and speech companies you pick get what they need to do their part, under their own privacy policies.</p>
 
 <h2>What stays in your browser</h2>
 <ul>
@@ -35,12 +35,12 @@
 <ul>
 <li><strong>Fetches a page you ask for.</strong> When you press Fetch, the address you typed goes to the server, which downloads that page or PDF and sends its text back to you. The site you named sees a request from Cloudflare, not from your address.</li>
 <li><strong>Searches job boards.</strong> On the Find a job tab, the company name, job title and city you enter are sent to Greenhouse, Lever and Ashby (public company job boards) and to USAJOBS.</li>
-<li><strong>Checks you're not a bot</strong> before fetching a page, using Cloudflare Turnstile. Cloudflare's own privacy policy covers that check.</li>
+<li><strong>Checks you're not a bot</strong> before fetching a page or sending a GadgetCraft sign-in code, using Cloudflare Turnstile. Cloudflare's own privacy policy covers that check.</li>
 </ul>
 <p>To limit abuse, the server counts fetches and searches per IP address for one minute at a time. Like any website, Cloudflare handles your IP address to deliver the site.</p>
 
 <h2>What goes to the providers you choose</h2>
-<p>Your browser talks to these companies directly. Your keys and this content never pass through GadgetCraft's server. Each company keeps API traffic under its own policy, and calls are billed to your account with them.</p>
+<p>Your browser talks to these companies directly. Your keys and this content never pass through GadgetCraft's server, unless you choose GadgetCraft credits as your AI provider (see below). Each company keeps API traffic under its own policy, and calls are billed to your account with them.</p>
 <ul>
 <li><strong>Your AI provider</strong> (Anthropic, or OpenRouter, which passes requests on to the model's maker) receives the job listing, your resume, your answers and the interview questions, to build the interview and give feedback.</li>
 <li><strong>Your speech provider</strong>, if you add a speech key (Groq, OpenAI or ElevenLabs), receives recordings of your spoken answers to turn into text, and the interviewer's lines to read aloud.</li>
@@ -52,21 +52,27 @@
 <p>Instead of your own AI key, you can pick GadgetCraft as the provider and use the credits in your GadgetCraft plan. This is optional, and everything else on this page still applies.</p>
 <ul>
 <li><strong>Sign-in uses an emailed code.</strong> You enter your email address, GadgetCraft sends you a code, and entering it signs you in. There is no password.</li>
-<li><strong>What GadgetCraft keeps</strong>: your sign-in email, plan and credit use, so it can tell what you can spend.</li>
+<li><strong>What GadgetCraft keeps</strong>:
+<ul>
+<li>your sign-in email, plan and credit use, so it can tell what you can spend;</li>
+<li>a sign-in session cookie on gadgetcraft.cloud, kept for longer if you tick "Stay signed in";</li>
+<li>to stop code guessing, a scrambled (hashed) form of your network address with each sign-in code and wrong attempt, cleared within a day.</li>
+</ul></li>
 <li><strong>Your interview text</strong> (the job listing, your resume, your answers and the questions) goes from your browser to GadgetCraft, which passes it to the AI provider (Anthropic) and doesn't store it.</li>
 <li>The <a href="https://gadgetcraft.cloud/privacy" rel="noopener">GadgetCraft privacy policy</a> covers your account.</li>
+<li><strong>Deleting it</strong>: delete your account at <a href="https://gadgetcraft.cloud/account" rel="noopener">gadgetcraft.cloud/account</a>; the GadgetCraft privacy policy covers the rest.</li>
 </ul>
 
 <h2>What we don't do</h2>
 <ul>
-<li>No accounts, no sign-in, and no email collected.</li>
-<li>No analytics, no ads, and no cookies set by this app.</li>
+<li>Unless you sign in to use GadgetCraft credits: no accounts, no sign-in, and no email collected.</li>
+<li>No analytics and no ads. No cookies are set by this app, apart from the GadgetCraft sign-in cookie if you sign in to use credits.</li>
 <li>No fonts or scripts loaded from Google or other third parties, apart from the Cloudflare bot check.</li>
-<li>We don't sell or share data, because we don't have any.</li>
+<li>We don't sell or share data. Without a GadgetCraft sign-in we don't have any; with one, we keep only what is listed above.</li>
 </ul>
 
 <h2>Deleting your data</h2>
-<p>Everything is in your browser, so you control it: close the tab, or use "Wipe everything now" on the Your job tab. To remove a key early, use Forget key or Forget speech key. There is nothing on GadgetCraft's side to delete.</p>
+<p>Everything is in your browser, so you control it: close the tab, or use "Wipe everything now" on the Your job tab. To remove a key early, use Forget key or Forget speech key. Unless you signed in to use GadgetCraft credits, there is nothing on GadgetCraft's side to delete; if you did, delete your account at gadgetcraft.cloud/account.</p>
 
 <h2>Contact</h2>
 <p>Questions: <a href="mailto:support@gadgetcraft.cloud">support@gadgetcraft.cloud</a>. The source code is public at <a href="https://github.com/iamgadgetman/interview-rack" rel="noopener">github.com/iamgadgetman/interview-rack</a>, so you can check all of this yourself.</p>

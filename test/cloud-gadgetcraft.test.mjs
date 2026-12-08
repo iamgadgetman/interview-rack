@@ -282,5 +282,69 @@ test("privacy page mentions GadgetCraft credits and links its policy", () => {
   assert.match(h, /<h2>If you use GadgetCraft credits<\/h2>/);
   assert.match(h, /href="https:\/\/gadgetcraft\.cloud\/privacy"/);
   assert.match(h, /emailed code/); assert.match(h, /sign-in email, plan and credit use/);
-  assert.ok(h.includes("<li>No accounts, no sign-in, and no email collected.</li>"), "the no-account text stays");
+  assert.match(h, /no accounts, no sign-in, and no email collected/i, "the no-account text stays, qualified");
+});
+
+test("privacy page is true with and without a GadgetCraft sign-in", () => {
+  const h = fs.readFileSync(new URL("../public/privacy.html", import.meta.url), "utf8");
+  const text = h.replace(/<[^>]+>/g, "");
+  // each no-account claim survives only with a qualifier in the same sentence or list item
+  for (const [claim, qual] of [
+    [/GadgetCraft stores nothing about you/, /Unless you sign in to use GadgetCraft credits, GadgetCraft stores nothing about you/],
+    [/Your keys and this content never pass through GadgetCraft's server\./, null],
+    [/no accounts, no sign-in, and no email collected/i, /Unless you sign in to use GadgetCraft credits: no accounts, no sign-in, and no email collected/],
+    [/no cookies set by this app\./, null],
+    [/We don't sell or share data, because we don't have any\./, null],
+    [/There is nothing on GadgetCraft's side to delete\./, null],
+  ]) {
+    if (qual) assert.match(text, qual); else assert.doesNotMatch(text, claim, String(claim));
+  }
+  assert.match(text, /unless you choose GadgetCraft credits/);
+  assert.match(text, /cookie/); assert.match(text, /Stay signed in/); assert.match(text, /hashed/); assert.match(text, /cleared within a day/);
+  assert.match(text, /Delete your account at gadgetcraft\.cloud\/account|delete your account at gadgetcraft\.cloud\/account/);
+  assert.match(text, /Last updated 2026-12-07/);
+  assert.match(text, /doesn't store it/, "the pass-through line stays");
+});
+
+test("Stop using GadgetCraft appears only while it is in use, and uses the Forget key action (no sign-out)", () => {
+  const c = loadUI({ gcApi: "https://api.example" }), t = c.__t;
+  t.INTAKE.provider = "gadgetcraft"; t.GC.me = ME;
+  assert.ok(!t.viewIntake().includes("Stop using GadgetCraft"));
+  t.Key.set({ provider: "gadgetcraft" });
+  assert.match(t.viewIntake(), /<button [^>]*data-act="c-key-clear"[^>]*>Stop using GadgetCraft<\/button>/);
+  t.GC.me = { ...ME, tier: null };
+  assert.ok(!t.viewIntake().includes("Stop using GadgetCraft"), "not without a plan");
+});
+
+test("gcMe: only a 401 is signed out; a network error at boot keeps the key unused and unknown", async () => {
+  // network error
+  const c = loadUI({ gcApi: "https://api.example" }, async () => { throw new TypeError("network down"); }), t = c.__t;
+  assert.equal(await t.gcMe(), "unknown");
+  t.Key.set({ provider: "gadgetcraft" });
+  await t.cloudBoot();
+  assert.equal(t.Key.get().provider, "gadgetcraft", "kept"); assert.equal(c.SAMPLE, null, "not used"); assert.equal(t.GC.known, false);
+  // a 500 is not signed out either
+  await withApi({ status: 500, body: "{}" }, async base => assert.equal(await loadUI({ gcApi: base }).__t.gcMe(), "unknown"));
+  // a 401 clears it
+  await withApi({ status: 401, body: JSON.stringify({ error: "signed_out" }) }, async base => {
+    const d = loadUI({ gcApi: base }); d.__t.Key.set({ provider: "gadgetcraft" });
+    await d.__t.cloudBoot();
+    assert.equal(d.__t.Key.get(), null); assert.equal(d.__t.GC.known, true);
+  });
+});
+
+test("a double click on Email me a code sends one request, and the button is disabled while busy", async () => {
+  await withApi({ body: JSON.stringify({ status: "check_email" }) }, async (base, seen) => {
+    const c = loadUI({ gcApi: base, turnstileSiteKey: "site" }), t = c.__t;
+    t.INTAKE.provider = "gadgetcraft"; t.GC.known = true;
+    c.el("c-gc-email").value = "me@example.com";
+    let html = "";
+    c.render = () => { html = t.viewIntake(); };
+    vm.runInContext("render = globalThis.render", c);
+    const a = t.gcStart(), b = t.gcStart();
+    assert.match(html, /data-act="c-gc-start" disabled/);
+    await Promise.all([a, b]);
+    assert.equal(seen.length, 1);
+    assert.equal(t.GC.busy, false); assert.equal(t.GC.step, "code");
+  });
 });

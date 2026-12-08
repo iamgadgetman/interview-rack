@@ -240,21 +240,30 @@ function cardProv() {
 }
 
 /* ---------- GadgetCraft sign-in (plan credits): an emailed code, then the account cookie ---------- */
-const GC = {me: null, step: "email", email: "", known: false, busy: false};
+const GC = {me: null, step: "email", email: "", known: false, busy: false, unreachable: false};
+const GC_UNKNOWN = "unknown";   // gcMe could not tell: network error, timeout or an unexpected reply
 const GC_ACCOUNT = "https://gadgetcraft.cloud/account";
-const gcFetch = (path, body) => fetch(CFG.gcApi + path, body === undefined ? {credentials: "include", referrerPolicy: "no-referrer"}
+const gcFetch = (path, body) => fetch(CFG.gcApi + path, body === undefined
+  ? {credentials: "include", referrerPolicy: "no-referrer", signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined}
   : {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body), credentials: "include", referrerPolicy: "no-referrer"});
-// The signed-in account (/v1/me), or null when signed out or unreachable.
+// The signed-in account (/v1/me); null only for a real 401 (or no API configured); GC_UNKNOWN when it can't tell.
 async function gcMe() {
   if (!CFG.gcApi) return null;
-  try { const r = await gcFetch("/v1/me"); if (!r.ok) return null; const j = await r.json(); return j && j.email ? j : null; }
-  catch (e) { return null; }
+  try {
+    const r = await gcFetch("/v1/me");
+    if (r.status === 401) return null;
+    const j = r.ok ? await r.json().catch(() => null) : null;
+    return j && j.email ? j : GC_UNKNOWN;
+  } catch (e) { return GC_UNKNOWN; }
 }
 function gcCard() {
-  const me = GC.me, busy = GC.busy ? "disabled" : "";
+  const me = GC.me, busy = GC.busy ? "disabled" : "", k = Key.get(), inUse = !!(k && k.provider === "gadgetcraft");
   let body;
-  if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
+  if (!me && GC.unreachable) body = `<p class="note">Couldn't reach GadgetCraft to check your sign-in.</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-gc-retry">Try again</button></div>`;
+  else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
+      ${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(errCopy({code: "needs_plan"}))}</p>
     <div class="row"><a class="gc-btn gc-btn--primary btn pri" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Upgrade</a>
@@ -275,8 +284,9 @@ const GC_ERRORS = {bad_code: "That code is wrong or has expired.", too_many_trie
   bad_email: "That email address doesn't look right."};
 async function gcStart() {
   const inp = $("#c-gc-email"), email = inp ? inp.value.trim() : "", note = () => $("#c-gc-note");
+  if (GC.busy) return;
   if (!email) { note().textContent = "Enter your email address."; return; }
-  GC.email = email; note().textContent = "Checking you're not a bot...";
+  GC.email = email; GC.busy = true; render(); note().textContent = "Checking you're not a bot...";
   let msg = "";
   try {
     const token = await turnstileToken(note(), "login");
@@ -284,20 +294,21 @@ async function gcStart() {
     const r = await gcFetch("/v1/auth/start", {email, turnstile: token});
     dropTurnstile();   // tokens are single-use
     const j = await r.json().catch(() => ({}));
-    if (r.ok) { GC.step = "code"; render(); msg = "Check your email for the code."; }
+    if (r.ok) { GC.step = "code"; msg = "Check your email for the code."; }
     else msg = j.error === "turnstile" ? FETCH_ERRORS.turnstile : GC_ERRORS[j.error] || "Couldn't send a code. Try again.";
-  } catch (e) { msg = (e && e.message) || "Couldn't reach GadgetCraft. Try again."; }
-  note().textContent = msg;
+  } catch (e) { dropTurnstile(); msg = (e && e.message) || "Couldn't reach GadgetCraft. Try again."; }
+  GC.busy = false; render(); note().textContent = msg;
 }
 async function gcConfirm() {
   const code = ($("#c-gc-code") || {}).value || "", stay = !!($("#c-gc-stay") || {}).checked, note = () => $("#c-gc-note");
+  if (GC.busy) return;
   if (!code.trim()) { note().textContent = "Enter the code from the email."; return; }
   GC.busy = true; render();
   let msg = "";
   try {
     const r = await gcFetch("/v1/auth/confirm", {email: GC.email, code: code.trim(), stay});
     const j = await r.json().catch(() => ({}));
-    if (r.ok && j.me) { GC.me = j.me; GC.step = "email"; GC.known = true; msg = j.me.tier ? "Signed in." : ""; }
+    if (r.ok && j.me) { GC.me = j.me; GC.step = "email"; GC.known = true; GC.unreachable = false; msg = j.me.tier ? "Signed in." : ""; }
     else msg = GC_ERRORS[j.error] || "Couldn't sign in. Try again.";
   } catch (e) { msg = "Couldn't reach GadgetCraft. Try again."; }
   GC.busy = false; render(); note().textContent = msg;
@@ -375,7 +386,14 @@ function draftHTML() {
 }
 function afterIntake() {
   const k = Key.get(); if (k && (k.provider || INTAKE.provider) === "openrouter") loadModelList();
-  if (cardProv() === "gadgetcraft" && !GC.known) { GC.known = true; gcMe().then(me => { GC.me = me; if (view === "intake") render(); }); }
+  if (cardProv() === "gadgetcraft" && !GC.known && !GC.unreachable && !GC.checking) {
+    GC.checking = true;
+    gcMe().then(me => {
+      GC.checking = false;
+      if (me === GC_UNKNOWN) GC.unreachable = true; else { GC.me = me; GC.known = true; }
+      if (view === "intake") render();
+    });
+  }
 }
 
 /* ---------- reading text from files and pages ---------- */
@@ -644,6 +662,7 @@ document.addEventListener("click", ev => {
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
+  else if (a === "c-gc-retry") { GC.unreachable = false; render(); }
   else if (a === "c-gc-use") useGadgetCraft();
   else if (a === "c-gc-out") gcSignOut();
   else if (a === "c-skey-save") saveSpeechKey();
@@ -713,8 +732,11 @@ async function cloudBoot() {
   const d = Local.all().draft; if (d && d.id) DRAFT = d;
   const k = Key.get();
   if (k && PROVIDERS[k.provider] && PROVIDERS[k.provider].account) {   // plan credits: only while signed in with a plan
-    GC.me = await gcMe(); GC.known = !!CFG.gcApi;
-    if (GC.me && GC.me.tier) useKey(k); else Key.clear();
+    const me = await gcMe();
+    if (me !== GC_UNKNOWN) {   // can't tell: keep the choice, but don't use it until the card can check again
+      GC.me = me; GC.known = !!CFG.gcApi;
+      if (me && me.tier) useKey(k); else Key.clear();
+    }
   } else if (k && k.key) useKey(k);
   const sk = SpeechKey.get(); if (sk && sk.provider) SPROV = sk.provider; useSpeechKey(!!(sk && sk.key));
   applyJob();
