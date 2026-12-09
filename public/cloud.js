@@ -92,7 +92,7 @@ async function cloudSend(prompt, opts = {}) {
     if (acct) {
       e.account = true;
       // the sign-in or plan changed mid-interview: make the Your job card re-check /v1/me
-      if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") GC.step = "email"; }
+      if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") { GC.step = "email"; gcSeen(null); vaultForget(); } }
     }
     return e;
   };
@@ -227,7 +227,7 @@ async function saveSpeechKey() {
     const P = SPEECH[prov];
     const r = await fetch(speechBase(P) + "/models", {headers: P.auth(key), referrerPolicy: "no-referrer", credentials: "omit"});
     const scoped = !r.ok && P.scoped && P.scoped(await r.json().catch(() => ({})));
-    if (r.ok || scoped) { SpeechKey.set({provider: prov, key}); useSpeechKey(true);
+    if (r.ok || scoped) { SpeechKey.set({provider: prov, key}); useSpeechKey(true); vaultSave();
       msg = scoped ? "Key accepted. It is limited to some endpoints, so it will be fully checked on your first dictated answer." : "Speech key works."; }
     else msg = speechErr(r.status);
   } catch (e) { msg = "Couldn't reach " + SPEECH[prov].name + ". Try again."; }
@@ -318,7 +318,7 @@ async function gcConfirm() {
   try {
     const r = await gcFetch("/v1/auth/confirm", {email: GC.email, code: code.trim(), stay});
     const j = await r.json().catch(() => ({}));
-    if (r.ok && j.me) { GC.me = j.me; GC.step = "email"; GC.known = true; GC.unreachable = false; msg = j.me.tier ? "Signed in." : ""; }
+    if (r.ok && j.me) { gcSetMe(j.me); GC.step = "email"; GC.known = true; GC.unreachable = false; msg = j.me.tier ? "Signed in." : ""; }
     else msg = GC_ERRORS[j.error] || "Couldn't sign in. Try again.";
   } catch (e) { msg = "Couldn't reach GadgetCraft. Try again."; }
   GC.busy = false; render(); note().textContent = msg;
@@ -327,6 +327,7 @@ async function gcSignOut() {
   GC.busy = true; render();
   try { await gcFetch("/v1/auth/logout", {}); } catch (e) {}
   GC.me = null; GC.step = "email"; GC.busy = false;
+  gcSeen(null); vaultForget();   // the derived key goes with the sign-in, so another account never gets these keys
   const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
   render();
 }
@@ -334,6 +335,170 @@ async function useGadgetCraft() {
   if (!CFG.gcApi) return;
   await checkKey({provider: "gadgetcraft"}, "GadgetCraft is in use for this tab.");
 }
+
+/* ---------- saved keys: the AI and speech keys, encrypted in this tab with a passphrase (vault.js) and kept in the GadgetCraft account ---------- */
+const GC_SEEN = "irack:gc";   // sessionStorage: this tab was signed in, so a reload checks the sign-in (and the saved keys) again
+const VAULT = {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null};   // who: the account email the vault belongs to
+const VAULT_COPY = {
+  none: "Save your AI and speech keys to your GadgetCraft account, locked with a passphrase only you know. GadgetCraft can't read them. If you forget the passphrase they can't be recovered: delete them and paste your keys again.",
+  open: "Your keys are saved to your account. Changes to your keys are saved there too.",
+  wrong: "That passphrase doesn't open your saved keys.",
+  conflict: "Your saved keys were changed on another device, so this tab now uses those.",
+  unreachable: "Couldn't reach GadgetCraft. The keys in this tab still work."};
+let VAULT_NOTE = "";
+const vaultOn = () => !!(CFG.gcApi && GC.me && GC.me !== GC_UNKNOWN && GC.me.features && GC.me.features.vault === true);
+const vaultFetch = (method, body) => fetch(CFG.gcApi + "/v1/vault", {method, credentials: "include", referrerPolicy: "no-referrer",
+  ...(body ? {headers: {"content-type": "application/json"}, body: JSON.stringify(body)} : {})});
+const gcWho = () => (GC.me && GC.me !== GC_UNKNOWN ? GC.me.email : null);
+const vaultContents = () => ({v: 1, ai: Key.get(), speech: SpeechKey.get()});
+function gcSeen(me) { try { if (me && me !== GC_UNKNOWN) sessionStorage.setItem(GC_SEEN, "1"); else if (me === null) sessionStorage.removeItem(GC_SEEN); } catch (e) {} }
+// Every place that learns who is signed in comes through here: a different account (or none) forgets the vault.
+function gcSetMe(me) {
+  GC.me = me; gcSeen(me);
+  if (!me || (me !== GC_UNKNOWN && me.email !== VAULT.who)) vaultForget();
+  if (vaultOn()) { VAULT.who = me.email; if (!VAULT.key) vaultLoad(); }
+}
+function vaultForget() { Object.assign(VAULT, {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null}); VAULT_NOTE = ""; }
+function vaultSignedOut() { GC.me = null; GC.known = false; GC.step = "email"; gcSeen(null); vaultForget(); }
+// The keys from an unlocked vault go into use the way pasted keys do, without the test request (an unlock costs nothing).
+function vaultApply(obj) {
+  const ai = obj && obj.ai, sp = obj && obj.speech;
+  if (ai && PROVIDERS[ai.provider]) { Key.set(ai); useKey(ai); }
+  if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
+}
+// Reads the account's vault: "locked" when there is one, "none" when not, "unknown" when GadgetCraft can't say.
+async function vaultLoad() {
+  if (!vaultOn() || VAULT.key) return;
+  const who = gcWho();
+  let state = "unknown", row = null, status = 0;
+  VAULT.busy = true;
+  try {
+    const r = await vaultFetch("GET");
+    status = r.status;
+    if (r.status === 404) state = "none";
+    else if (r.ok) { row = await r.json(); state = row && row.blob && row.salt ? "locked" : "unknown"; }
+  } catch (e) {}
+  if (gcWho() !== who || VAULT.key) return;   // signed out, another account, or unlocked meanwhile
+  VAULT.busy = false;
+  if (status === 401) { vaultSignedOut(); render(); return; }
+  VAULT.state = state; VAULT.row = state === "locked" ? row : null;
+  if (state !== "none") VAULT.step = "";
+  if (VAULT_NOTE === VAULT_COPY.unreachable) VAULT_NOTE = "";
+  render();
+}
+async function vaultSetup(p1, p2) {
+  const err = vaultPassCheck(p1, p2);
+  if (err) { VAULT_NOTE = err; render(); return false; }
+  if (!vaultOn() || VAULT.busy) return false;
+  const who = gcWho();
+  VAULT.busy = true; VAULT_NOTE = ""; render();
+  try {
+    const salt = vaultSalt(), key = await vaultDerive(p1, salt);
+    const row = {blob: await vaultSeal(key, vaultContents()), salt: b64(salt), kdf: VAULT_KDF};
+    const r = await vaultFetch("PUT", {...row, version: 1});
+    const j = await r.json().catch(() => ({}));
+    if (gcWho() !== who) return false;
+    if (r.ok) { Object.assign(VAULT, {key, row: {...row, version: j.version, updated_at: j.updated_at}, state: "open", step: ""}); return true; }
+    if (r.status === 401) vaultSignedOut();
+    else if (r.status === 409) { VAULT.busy = false; await vaultLoad(); }   // another device saved keys first: unlock those instead
+    else VAULT_NOTE = VAULT_COPY.unreachable;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
+  finally { VAULT.busy = false; render(); }
+  return false;
+}
+async function vaultUnlock(pass) {
+  const row = VAULT.row, who = gcWho();
+  if (!vaultOn() || VAULT.state !== "locked" || !row || VAULT.busy) return false;
+  VAULT.busy = true; VAULT_NOTE = ""; render();
+  try {
+    const key = await vaultDerive(String(pass || ""), unb64(row.salt));
+    const obj = await vaultOpen(key, row.blob);
+    if (gcWho() !== who || VAULT.row !== row) return false;
+    Object.assign(VAULT, {key, state: "open"});
+    vaultApply(obj);
+    return true;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.wrong; return false; }
+  finally { VAULT.busy = false; render(); }
+}
+// Re-encrypts this tab's keys and saves them, while unlocked. A 409 never overwrites: see vaultAdopt.
+async function vaultSave() {
+  if (VAULT.state !== "open" || !VAULT.key || !vaultOn()) return;
+  if (VAULT.busy) { VAULT.again = true; return; }
+  const who = gcWho(), key = VAULT.key, row = VAULT.row;
+  VAULT.busy = true;
+  try {
+    const blob = await vaultSeal(key, vaultContents());
+    const r = await vaultFetch("PUT", {blob, salt: row.salt, kdf: row.kdf, version: row.version + 1});
+    const j = await r.json().catch(() => ({}));
+    if (gcWho() !== who || VAULT.key !== key) return;
+    if (r.ok) { VAULT.row = {...row, blob, version: j.version, updated_at: j.updated_at}; if (VAULT_NOTE === VAULT_COPY.unreachable) VAULT_NOTE = ""; }
+    else if (r.status === 401) vaultSignedOut();
+    else if (r.status === 409) await vaultAdopt(key, row.salt, who);
+    else VAULT_NOTE = VAULT_COPY.unreachable;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
+  finally {
+    VAULT.busy = false; render();
+    if (VAULT.again) { VAULT.again = false; vaultSave(); }
+  }
+}
+// Another device saved first. Same passphrase (same salt): use its keys. Otherwise lock, keeping this tab's keys.
+async function vaultAdopt(key, salt, who) {
+  VAULT.again = false;
+  try {
+    const r = await vaultFetch("GET");
+    if (gcWho() !== who || VAULT.key !== key) return;
+    if (r.status === 401) { vaultSignedOut(); return; }
+    const row = r.ok ? await r.json() : null;
+    if (row && row.salt === salt) {
+      const obj = await vaultOpen(key, row.blob);
+      if (gcWho() !== who || VAULT.key !== key) return;
+      VAULT.row = row; vaultApply(obj); VAULT_NOTE = VAULT_COPY.conflict;
+      return;
+    }
+  } catch (e) {}
+  if (gcWho() !== who || VAULT.key !== key) return;
+  Object.assign(VAULT, {key: null, row: null, state: "unknown"}); VAULT_NOTE = "";
+  VAULT.busy = false;
+  await vaultLoad();
+}
+function vaultLock() { Object.assign(VAULT, {key: null, again: false}); if (VAULT.row) VAULT.state = "locked"; VAULT_NOTE = ""; render(); }
+async function vaultDelete() {
+  if (!vaultOn() || VAULT.busy) return;
+  const who = gcWho();
+  VAULT.busy = true; VAULT_NOTE = ""; render();
+  try {
+    const r = await vaultFetch("DELETE");
+    if (gcWho() !== who) return;
+    if (r.ok) vaultForget();   // the keys in this tab stay
+    else if (r.status === 401) vaultSignedOut();
+    else VAULT_NOTE = VAULT_COPY.unreachable;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
+  finally { VAULT.busy = false; render(); }
+}
+function vaultCard() {
+  if (!vaultOn()) return "";
+  const busy = VAULT.busy ? "disabled" : "", del = `<button class="gc-btn btn danger" data-act="c-vault-delete" ${busy}>Delete saved keys</button>`;
+  let body;
+  if (VAULT.state === "unknown") body = `<p class="note">${esc(VAULT_COPY.unreachable)}</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-vault-retry" ${busy}>Try again</button></div>`;
+  else if (VAULT.state === "open") body = `<p>${esc(VAULT_COPY.open)}</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-vault-lock" ${busy}>Lock</button>${del}</div>`;
+  else if (VAULT.state === "locked") body = `<div class="field"><label for="c-vault-pass">Unlock saved keys</label>
+      <input id="c-vault-pass" class="gc-input" type="password" autocomplete="current-password" spellcheck="false"></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-unlock" ${busy}>Unlock</button>${del}</div>`;
+  else if (VAULT.step === "setup") body = `<p class="note">${esc(VAULT_COPY.none)}</p>
+    <div class="field"><label for="c-vault-p1">Passphrase<small>At least 10 characters.</small></label>
+      <input id="c-vault-p1" class="gc-input" type="password" autocomplete="new-password" spellcheck="false"></div>
+    <div class="field"><label for="c-vault-p2">Passphrase again</label>
+      <input id="c-vault-p2" class="gc-input" type="password" autocomplete="new-password" spellcheck="false"></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-setup" ${busy}>Save my keys to my account</button>
+      <button class="gc-btn btn" data-act="c-vault-cancel" ${busy}>Cancel</button></div>`;
+  else body = `<p class="note">${esc(VAULT_COPY.none)}</p>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-start" ${busy}>Save my keys to my account</button></div>`;
+  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(VAULT_NOTE)}</p></section>`;
+}
+// Reads a passphrase field and empties it straight away.
+function takeField(id) { const f = $("#" + id); if (!f) return ""; const v = f.value; f.value = ""; return v; }
 
 function viewIntake() {
   const k = Key.get(), prov = cardProv(), P = PROVIDERS[prov], acct = !!P.account;
@@ -354,6 +519,7 @@ function viewIntake() {
     <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>`}
   </section>
   ${speechCard()}
+  ${vaultCard()}
   <section class="gc-card card"><h2>About you</h2>
     <div class="field"><label for="k-name">Your name<small>Interviewers greet you by it. Leave blank to skip.</small></label>
       <input id="k-name" class="gc-input" type="text" data-k="name" value="${esc(S.name || "")}" autocomplete="given-name"></div></section>
@@ -400,7 +566,7 @@ function afterIntake() {
     GC.checking = true;
     gcMe().then(me => {
       GC.checking = false;
-      if (me === GC_UNKNOWN) GC.unreachable = true; else { GC.me = me; GC.known = true; }
+      if (me === GC_UNKNOWN) GC.unreachable = true; else { gcSetMe(me); GC.known = true; }
       if (view === "intake") render();
     });
   }
@@ -668,7 +834,7 @@ document.addEventListener("click", ev => {
   const el = ev.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
-  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); }
+  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); vaultSave(); }
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
@@ -676,7 +842,14 @@ document.addEventListener("click", ev => {
   else if (a === "c-gc-use") useGadgetCraft();
   else if (a === "c-gc-out") gcSignOut();
   else if (a === "c-skey-save") saveSpeechKey();
-  else if (a === "c-skey-clear") { SpeechKey.clear(); useSpeechKey(false); render(); }
+  else if (a === "c-skey-clear") { SpeechKey.clear(); useSpeechKey(false); render(); vaultSave(); }
+  else if (a === "c-vault-start") { VAULT.step = "setup"; VAULT_NOTE = ""; render(); }
+  else if (a === "c-vault-cancel") { VAULT.step = ""; VAULT_NOTE = ""; render(); }
+  else if (a === "c-vault-setup") vaultSetup(takeField("c-vault-p1"), takeField("c-vault-p2"));
+  else if (a === "c-vault-unlock") vaultUnlock(takeField("c-vault-pass"));
+  else if (a === "c-vault-lock") vaultLock();
+  else if (a === "c-vault-delete") armConfirm(el, "Click again to delete saved keys", vaultDelete);
+  else if (a === "c-vault-retry") { VAULT_NOTE = ""; vaultLoad(); }
   else if (a === "c-fetch") fetchInto(el.dataset.for);
   else if (a === "c-build") buildInterview();
   else if (a === "c-use") useDraft();
@@ -719,7 +892,7 @@ async function saveKey() {
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
   const prev = Key.get(); Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; }
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;
@@ -744,10 +917,14 @@ async function cloudBoot() {
   if (k && PROVIDERS[k.provider] && PROVIDERS[k.provider].account) {   // plan credits: only while signed in with a plan
     const me = await gcMe();
     if (me !== GC_UNKNOWN) {   // can't tell: keep the choice, but don't use it until the card can check again
-      GC.me = me; GC.known = !!CFG.gcApi;
+      gcSetMe(me); GC.known = !!CFG.gcApi;
       if (me && me.tier) useKey(k); else Key.clear();
     }
-  } else if (k && k.key) useKey(k);
+  } else {
+    if (k && k.key) useKey(k);
+    let seen = false; try { seen = sessionStorage.getItem(GC_SEEN) === "1"; } catch (e) {}
+    if (CFG.gcApi && seen) { const me = await gcMe(); if (me !== GC_UNKNOWN) { gcSetMe(me); GC.known = true; } }
+  }
   const sk = SpeechKey.get(); if (sk && sk.provider) SPROV = sk.provider; useSpeechKey(!!(sk && sk.key));
   applyJob();
   view = SAMPLE && JOBS.length ? "setup" : "intake";
