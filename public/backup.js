@@ -20,7 +20,8 @@ function buildBackup(state, chosen, build, now = new Date()) {
       const job = {};
       for (const k of ["scenario", "intake", "pack", "inspiration"]) if (isObj(state.job[k])) job[k] = state.job[k];
       if (Object.keys(job).length) parts.job = job;
-    } else parts[p] = state[p];
+    } else if (p === "resume") { if (isObj(state.resume) && typeof state.resume.text === "string" && state.resume.text.trim()) parts.resume = {text: state.resume.text}; }
+    else parts[p] = state[p];
   }
   return {app: "interview-rack", version: 1, exported: now.toISOString(), build, parts};
 }
@@ -40,7 +41,57 @@ function checkBackup(text) {
   return {ok: true, file: f};
 }
 
-function planImport(current, file, chosen, build) {
+/* ---------- normalizers: an imported part is rebuilt from fields of the right type, so a bad file can't break the app ---------- */
+const isStr = v => typeof v === "string";
+const strList = v => Array.isArray(v) && v.every(isStr);
+const isNum = v => typeof v === "number" && Number.isFinite(v);
+const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+const optStr = v => v === undefined || v === null || isStr(v);
+const optStrList = v => v === undefined || v === null || strList(v);
+const BK_QID = /^[A-Za-z0-9_-]{1,64}$/;
+// A saved interview: everything the History and Review tabs read must have its expected type, or the interview is damaged.
+function interviewOk(se) {
+  if (!isObj(se) || !isStr(se.id) || !BACKUP_ID.test(se.id) || !isNum(se.ts) || !Array.isArray(se.groups)) return false;
+  if (!optStr(se.personaName) || !optStr(se.pid) || !optStr(se.role) || !(se.secs === undefined || isNum(se.secs))) return false;
+  if (!(se.job === undefined || se.job === null || isObj(se.job)) || !(se.scenario === undefined || se.scenario === null || isObj(se.scenario))) return false;
+  if (!(se.summary === undefined || se.summary === null || (isObj(se.summary) && optStr(se.summary.headline) && optStrList(se.summary.strengths) && optStrList(se.summary.focus)))) return false;
+  return se.groups.every(g => isObj(g) && optStr(g.q) && optStr(g.s) && optStr(g.k) && (g.d === undefined || intIn(g.d, 1, 3))
+    && Array.isArray(g.ex) && g.ex.every(x => isObj(x) && optStr(x.q) && optStr(x.a) && (x.secs === undefined || isNum(x.secs)))
+    && (g.fb === undefined || g.fb === null || (isObj(g.fb) && intIn(g.fb.score, 1, 5) && optStr(g.fb.verdict) && optStr(g.fb.better) && optStrList(g.fb.strengths) && optStrList(g.fb.gaps))));
+}
+// Settings: only fields the app knows (DEFAULTS, plus the cloud build's "bank"), each with the default's type.
+function normSettings(v, defaults, dropped) {
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    const d = k === "bank" ? false : defaults ? defaults[k] : x;
+    const ok = defaults && !(k in defaults) && k !== "bank" ? false
+      : Array.isArray(d) ? strList(x) : (d !== null && typeof d === typeof x && (typeof x !== "number" || isNum(x)) && typeof x !== "object");
+    if (ok) out[k] = x; else dropped.push("settings." + k);
+  }
+  return out;
+}
+function normPool(v) {
+  const ids = a => Array.isArray(a) ? a.filter(x => isStr(x) && BK_QID.test(x)) : [];
+  const custom = Array.isArray(v.custom) ? v.custom.filter(c => isObj(c) && isStr(c.id) && BK_QID.test(c.id) && isStr(c.s) && isStr(c.q) && c.q.trim() && intIn(c.d, 1, 3) && optStr(c.k))
+    .map(c => ({id: c.id, s: c.s, d: c.d, q: c.q, k: c.k || "", custom: true})) : [];
+  return {excluded: ids(v.excluded), starred: ids(v.starred), custom};
+}
+// Flat text records (scenario, intake, inspiration entries): keep strings, finite numbers, booleans and lists of strings.
+function normFlat(v, stringsOnly) {
+  const out = {};
+  for (const [k, x] of Object.entries(v)) if (isStr(x) || (!stringsOnly && (isNum(x) || typeof x === "boolean" || strList(x)))) out[k] = x;
+  return out;
+}
+function normJobKey(k, v, opts) {
+  if (!isObj(v)) return null;
+  if (k === "pack") { if (!opts.checkPack) return null; try { return opts.checkPack(v); } catch (e) { return null; } }
+  if (k === "intake") return normFlat(v, true);
+  if (k === "scenario") { const o = normFlat(v); return isStr(o.company) && o.company.trim() ? o : null; }
+  if (k === "inspiration") return Array.isArray(v.jobs) ? {jobs: v.jobs.filter(isObj).map(x => normFlat(x))} : null;
+  return null;
+}
+
+function planImport(current, file, chosen, build, opts = {}) {
   const saves = [];
   const summary = {added: 0, kept: 0, replacedCopies: 0, skippedBad: 0, replaced: [], skipped: [], ignored: []};
   const parts = file.parts;
@@ -52,7 +103,7 @@ function planImport(current, file, chosen, build) {
     else {
       const have = new Map((current || []).map(se => [se.id, se]));
       for (const se of parts.interviews) {
-        if (!isObj(se) || typeof se.id !== "string" || !BACKUP_ID.test(se.id) || typeof se.ts !== "number" || !Number.isFinite(se.ts)) { summary.skippedBad++; continue; }
+        if (!interviewOk(se)) { summary.skippedBad++; continue; }
         const old = have.get(se.id);
         if (!old) { saves.push([se.id, se]); have.set(se.id, se); summary.added++; }
         else if (feedbackScore(se) > feedbackScore(old)) { saves.push([se.id, se]); have.set(se.id, se); summary.replacedCopies++; }
@@ -60,9 +111,12 @@ function planImport(current, file, chosen, build) {
       }
     }
   }
-  for (const p of ["settings", "pool"]) {
-    if (!want(p)) continue;
-    if (isObj(parts[p])) { saves.push([p, parts[p]]); summary.replaced.push(p); } else summary.skipped.push(p);
+  if (want("settings")) {
+    if (isObj(parts.settings)) { saves.push(["settings", normSettings(parts.settings, opts.defaults, summary.ignored)]); summary.replaced.push("settings"); }
+    else summary.skipped.push("settings");
+  }
+  if (want("pool")) {
+    if (isObj(parts.pool)) { saves.push(["pool", normPool(parts.pool)]); summary.replaced.push("pool"); } else summary.skipped.push("pool");
   }
   if (want("resume")) {
     if (isObj(parts.resume) && typeof parts.resume.text === "string") { saves.push(["resume", {text: parts.resume.text}]); summary.replaced.push("resume"); }
@@ -74,7 +128,8 @@ function planImport(current, file, chosen, build) {
       const allowed = BACKUP_JOB_KEYS[build] || BACKUP_JOB_KEYS.cloud;
       let any = false;
       for (const [k, v] of Object.entries(parts.job)) {
-        if (allowed.includes(k) && isObj(v)) { saves.push([k, v]); any = true; } else summary.skipped.push("job." + k);
+        const n = allowed.includes(k) ? normJobKey(k, v, opts) : null;
+        if (n) { saves.push([k, n]); any = true; } else summary.skipped.push("job." + k);
       }
       if (any) summary.replaced.push("job");
     }

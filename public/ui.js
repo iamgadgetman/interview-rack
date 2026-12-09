@@ -12,7 +12,8 @@ function buildQueue() {
   return a.slice(0, Math.max(1, +S.count));
 }
 const pips = d => `<span class="pips" title="${["", "Easy", "Medium", "Hard"][d]}">${[1, 2, 3].map(i => `<i class="${i <= d ? "on" : ""}"></i>`).join("")}</span>`;
-const leds = n => `<span class="leds s${n}" title="${n} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`;
+const leds = v => { const n = Math.max(0, Math.min(5, Math.round(+v) || 0));   // a number 0-5, whatever a saved or imported score holds
+  return `<span class="leds s${n}" title="${n} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`; };
 
 /* ---------- nav + dispatcher ---------- */
 function renderNav() {
@@ -53,8 +54,8 @@ function ctlLiveHTML() {
     <select class="gc-input" id="k-fu" data-k="followups" data-t="num">${opt([[0, "Off"], [1, "Up to 1"], [2, "Up to 2"]], S.followups)}</select></div>
   <div class="field"><label for="k-speak">Interviewer speaks aloud</label><input id="k-speak" type="checkbox" data-k="speak" ${S.speak ? "checked" : ""}></div>
   ${voiceFields(voices)}
-  <div class="field"><label for="k-rate">Speaking speed</label><span class="row"><input id="k-rate" type="range" min="0.7" max="1.4" step="0.05" value="${S.rate}" data-k="rate" data-t="num"><span class="out" data-out="rate">${fmtOut("rate", S.rate)}</span></span></div>
-  <div class="field"><label for="k-vol">Volume</label><span class="row"><input id="k-vol" type="range" min="0" max="1" step="0.05" value="${S.volume}" data-k="volume" data-t="num"><span class="out" data-out="volume">${fmtOut("volume", S.volume)}</span></span></div>
+  <div class="field"><label for="k-rate">Speaking speed</label><span class="row"><input id="k-rate" type="range" min="0.7" max="1.4" step="0.05" value="${esc(S.rate)}" data-k="rate" data-t="num"><span class="out" data-out="rate">${fmtOut("rate", S.rate)}</span></span></div>
+  <div class="field"><label for="k-vol">Volume</label><span class="row"><input id="k-vol" type="range" min="0" max="1" step="0.05" value="${esc(S.volume)}" data-k="volume" data-t="num"><span class="out" data-out="volume">${fmtOut("volume", S.volume)}</span></span></div>
   <div class="field"><label for="k-al">Start the mic after each question</label><input id="k-al" type="checkbox" data-k="autoListen" ${S.autoListen ? "checked" : ""}></div>
   ${CFG.stt ? (CLOUD()
     ? `<div class="field"><label for="k-stt">Speech recognition<small>Speech key sends your recorded answer to your speech provider and works in any browser. Billed to your account.</small></label>
@@ -158,7 +159,7 @@ function viewSetup() {
       <div id="scenbox">${scenBox()}</div>
     </section>`}
     <section class="gc-card card"><h2>Session</h2>
-      <div class="field"><label for="k-count">Questions</label><span class="row"><input id="k-count" type="range" min="1" max="${Math.max(1, Math.min(30, n))}" step="1" value="${S.count}" data-k="count" data-t="num"><span class="out" data-out="count">${S.count}</span></span></div>
+      <div class="field"><label for="k-count">Questions</label><span class="row"><input id="k-count" type="range" min="1" max="${Math.max(1, Math.min(30, n))}" step="1" value="${esc(S.count)}" data-k="count" data-t="num"><span class="out" data-out="count">${esc(S.count)}</span></span></div>
       <div class="field"><label>Order</label><span class="seg"><button data-act="order" data-v="random" aria-pressed="${S.order === "random"}">Shuffle</button><button data-act="order" data-v="seq" aria-pressed="${S.order === "seq"}">By section</button></span></div>
       <div class="field"><label for="k-diff">Difficulty</label><select class="gc-input" id="k-diff" data-k="diff" data-t="num">${opt([[0, "All levels"], [1, "Easy"], [2, "Medium"], [3, "Hard"]], S.diff)}</select></div>
       <div class="field"><label for="k-star">Starred questions first</label><input id="k-star" type="checkbox" data-k="starredFirst" ${S.starredFirst ? "checked" : ""}></div>
@@ -230,11 +231,11 @@ function poolList(term) {
     const qs = allQ().filter(q => q.s === s.id && (!t || (q.q + " " + q.k).toLowerCase().includes(t)));
     if (!qs.length && t) return "";
     return `<section class="gc-card card"><h2>${esc(s.name)} <small>${qs.length} shown</small></h2>
-      ${qs.map(q => `<div class="prow"><input type="checkbox" data-act="pool-inc" data-id="${q.id}" aria-label="Include in interviews" ${POOL.excluded.includes(q.id) ? "" : "checked"}>
-        <button class="star ${POOL.starred.includes(q.id) ? "on" : ""}" data-act="pool-star" data-id="${q.id}" aria-label="Star question">&#9733;</button>
+      ${qs.map(q => `<div class="prow"><input type="checkbox" data-act="pool-inc" data-id="${esc(q.id)}" aria-label="Include in interviews" ${POOL.excluded.includes(q.id) ? "" : "checked"}>
+        <button class="star ${POOL.starred.includes(q.id) ? "on" : ""}" data-act="pool-star" data-id="${esc(q.id)}" aria-label="Star question">&#9733;</button>
         <div><div>${esc(q.q)} ${pips(q.d)} ${q.custom ? '<span class="tag">custom</span>' : ""}</div>
           <details><summary class="muted" style="font-size:13px;cursor:pointer">What a strong answer covers</summary><div class="k">${esc(q.k || "No notes yet.")}</div></details></div>
-        ${q.custom ? `<button class="gc-btn gc-btn--ghost btn danger" data-act="pool-del" data-id="${q.id}">Remove</button>` : "<span></span>"}</div>`).join("")}
+        ${q.custom ? `<button class="gc-btn gc-btn--ghost btn danger" data-act="pool-del" data-id="${esc(q.id)}">Remove</button>` : "<span></span>"}</div>`).join("")}
       <div class="row" style="margin-top:8px"><button class="gc-btn btn" data-act="gen-more" data-id="${s.id}">Ask ${esc(AI())} for 5 more</button><span class="note" id="gen-${s.id}"></span></div></section>`;
   }).join("");
 }

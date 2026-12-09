@@ -16,7 +16,7 @@ const B = load();
 const plain = v => JSON.parse(JSON.stringify(v));
 
 const sess = (id, fbCount = 0, summary = null) => ({ id, ts: 1700000000000 + id.length, personaName: "Dana",
-  groups: Array.from({ length: 3 }, (_, i) => ({ q: "q" + i, fb: i < fbCount ? { score: 4 } : null })), summary });
+  groups: Array.from({ length: 3 }, (_, i) => ({ q: "q" + i, ex: [{ q: "q" + i, a: "a" }], fb: i < fbCount ? { score: 4 } : null })), summary });
 const state = () => ({
   interviews: [sess("s_a", 1), sess("s_bb", 0)],
   settings: { name: "Pat", perQ: 120 },
@@ -30,7 +30,7 @@ test("round trip", () => {
   const st = state();
   const r = B.checkBackup(JSON.stringify(B.buildBackup(st, B.BACKUP_PARTS, "cloud")));
   assert.equal(r.ok, true);
-  const plan = B.planImport([], r.file, B.BACKUP_PARTS, "cloud");
+  const plan = B.planImport([], r.file, B.BACKUP_PARTS, "cloud", { checkPack: v => v });
   const ids = plan.saves.map(s => s[0]);
   assert.deepStrictEqual(plain(ids).sort(), ["intake", "pack", "pool", "resume", "s_a", "s_bb", "scenario", "settings"]);
   assert.equal(plan.summary.added, st.interviews.length);
@@ -64,7 +64,7 @@ test("merge keeps richer copy", () => {
   assert.equal(p.saves.length, 0); assert.equal(p.summary.kept, 1);
   p = B.planImport([sess("s_a", 1)], file(sess("s_a", 1)), ["interviews"], "cloud");
   assert.equal(p.saves.length, 0); assert.equal(p.summary.kept, 1);
-  p = B.planImport([sess("s_a", 1)], file(sess("s_a", 1, "good")), ["interviews"], "cloud");
+  p = B.planImport([sess("s_a", 1)], file(sess("s_a", 1, { headline: "good", strengths: [], focus: [] })), ["interviews"], "cloud");
   assert.equal(p.summary.replacedCopies, 1, "a summary counts as feedback");
 });
 
@@ -117,7 +117,7 @@ test("build-specific job keys", () => {
   let p = B.planImport([], f, ["job"], "self");
   assert.deepStrictEqual(plain(p.saves.map(s => s[0])).sort(), ["inspiration", "scenario"]);
   assert.ok(p.summary.skipped.includes("job.pack"));
-  p = B.planImport([], f, ["job"], "cloud");
+  p = B.planImport([], f, ["job"], "cloud", { checkPack: v => v });
   assert.deepStrictEqual(plain(p.saves.map(s => s[0])).sort(), ["pack", "scenario"]);
   assert.ok(p.summary.skipped.includes("job.inspiration"));
 });
@@ -149,4 +149,51 @@ test("summary text", () => {
 test("empty job is left out", () => {
   const f = B.buildBackup({ interviews: [], job: {} }, B.BACKUP_PARTS, "self");
   assert.ok(!("job" in f.parts));
+});
+
+/* ---------- final-review fixes: imported parts are normalized, not just shape-checked ---------- */
+const DEF = { persona: "marcus", sections: ["a", "b"], count: 10, order: "random", speak: true, rate: 1, job: "", name: "" };
+const fileOf = parts => ({ app: "interview-rack", version: 1, parts });
+const saved = (p, id) => { const s = p.saves.find(x => x[0] === id); return s ? plain(s[1]) : undefined; };
+
+test("interviews with broken groups are skipped as damaged", () => {
+  const bad = [{ id: "s_a", ts: 1, groups: {} }, { id: "s_b", ts: 2, groups: [null] }, { id: "s_c", ts: 3, groups: [{ q: "x", ex: "nope" }] },
+    { id: "s_d", ts: 4, groups: [{ q: "x", ex: [], fb: { score: "<img>" } }] }, { id: "s_e", ts: 5, groups: [{ q: "x", ex: [], fb: { score: 9 } }] },
+    { id: "s_f", ts: 6, groups: [], summary: "text" }, { id: "s_g", ts: 7, groups: [{ q: 5, ex: [] }] }];
+  const p = B.planImport([], fileOf({ interviews: [...bad, sess("s_ok", 2, { headline: "h", strengths: [], focus: [] })] }), ["interviews"], "cloud");
+  assert.equal(p.summary.skippedBad, bad.length);
+  assert.equal(p.summary.added, 1);
+});
+
+test("settings keep only known fields of the right type", () => {
+  const p = B.planImport([], fileOf({ settings: { sections: "x", count: "<img src=x onerror=1>", rate: 1.2, name: "Pat", bank: false, evil: 1, persona: 3 } }), ["settings"], "cloud", { defaults: DEF });
+  assert.deepStrictEqual(saved(p, "settings"), { rate: 1.2, name: "Pat", bank: false });
+  for (const k of ["settings.sections", "settings.count", "settings.evil", "settings.persona"]) assert.ok(p.summary.ignored.includes(k), k);
+  const q = B.planImport([], fileOf({ settings: { sections: ["a", 3] } }), ["settings"], "cloud", { defaults: DEF });
+  assert.ok(!("sections" in saved(q, "settings")), "a sections list with a non-string is dropped");
+});
+
+test("pool is rebuilt from valid entries only", () => {
+  const p = B.planImport([], fileOf({ pool: { excluded: {}, starred: ["q1", 5, 'x" onclick="1'], custom: [
+    { id: "c_1", s: "rt", d: 2, q: "Explain OSPF", k: "areas", custom: true }, { id: 'c"><img>', s: "rt", d: 2, q: "bad id" }, { id: "c_2", s: "rt", d: 7, q: "bad d" }, null, { id: "c_3", s: "rt", d: 1, q: "" }] } }), ["pool"], "cloud");
+  assert.deepStrictEqual(saved(p, "pool"), { excluded: [], starred: ["q1"], custom: [{ id: "c_1", s: "rt", d: 2, q: "Explain OSPF", k: "areas", custom: true }] });
+});
+
+test("pack goes through the pack checker; scenario needs a company; intake keeps strings", () => {
+  const checkPack = v => { if (!v.title) throw new Error("title must be a non-empty string"); return { id: v.id, title: v.title, sections: [], personas: [], questions: [] }; };
+  let p = B.planImport([], fileOf({ job: { pack: { id: "p1" }, scenario: { title: "NE" }, intake: { listing: null, provider: "anthropic" } } }), ["job"], "cloud", { checkPack });
+  assert.equal(saved(p, "pack"), undefined);
+  assert.equal(saved(p, "scenario"), undefined);
+  assert.ok(p.summary.skipped.includes("job.pack") && p.summary.skipped.includes("job.scenario"));
+  assert.deepStrictEqual(saved(p, "intake"), { provider: "anthropic" });
+  p = B.planImport([], fileOf({ job: { pack: { id: "p1", title: "T", extra: 1 }, scenario: { company: "Acme", required: ["x", 2], title: "NE", n: {} } } }), ["job"], "cloud", { checkPack });
+  assert.deepStrictEqual(saved(p, "pack"), { id: "p1", title: "T", sections: [], personas: [], questions: [] });
+  assert.deepStrictEqual(saved(p, "scenario"), { company: "Acme", title: "NE" });
+  p = B.planImport([], fileOf({ job: { pack: { id: "p1", title: "T" } } }), ["job"], "cloud");
+  assert.ok(p.summary.skipped.includes("job.pack"), "no checker → pack is not trusted");
+});
+
+test("an empty resume is left out of the file", () => {
+  const f = B.buildBackup({ interviews: [], resume: { text: "  \n" } }, B.BACKUP_PARTS, "cloud");
+  assert.ok(!("resume" in f.parts));
 });

@@ -30,10 +30,10 @@ async function bkRead(file) {
 async function bkApply(btn) {
   const f = BK_PENDING; if (!f) return;
   btn.disabled = true;
-  const {saves, summary} = planImport(HIST, f, bkTicked("bkin"), bkBuild());
+  const {saves, summary} = planImport(HIST, f, bkTicked("bkin"), bkBuild(), {defaults: DEFAULTS, checkPack: v => PackCheck.checkJob(v, builtinIds())});
   for (const [id, obj] of saves) await Store.save(id, obj);
   BK_PENDING = null;
-  await Store.loadAll(); render(); banner(importSummaryText(summary));
+  await Store.loadAll(); applyJob(); render(); banner(importSummaryText(summary));   // applyJob as at boot, so an imported pack or job takes effect now
 }
 async function endRun() {
   if (!run) return;
