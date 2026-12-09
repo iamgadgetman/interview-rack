@@ -145,3 +145,8 @@ test("summary text", () => {
   assert.match(t, /resume and settings/);
   assert.match(B.importSummaryText({ added: 0, kept: 0, replacedCopies: 0, skippedBad: 1, replaced: [], skipped: ["pool"], ignored: ["extra"] }), /pool/);
 });
+
+test("empty job is left out", () => {
+  const f = B.buildBackup({ interviews: [], job: {} }, B.BACKUP_PARTS, "self");
+  assert.ok(!("job" in f.parts));
+});

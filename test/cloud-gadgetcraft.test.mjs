@@ -307,7 +307,7 @@ test("privacy page is true with and without a GadgetCraft sign-in", () => {
   assert.match(text, /unless you choose GadgetCraft credits/);
   assert.match(text, /cookie/); assert.match(text, /Stay signed in/); assert.match(text, /hashed/); assert.match(text, /cleared after about a day/);
   assert.match(text, /Delete your account at gadgetcraft\.cloud\/account|delete your account at gadgetcraft\.cloud\/account/);
-  assert.match(text, /Last updated 2026-12-07/);
+  assert.match(text, /Last updated 2026-12-08/);
   assert.match(text, /doesn't store it/, "the pass-through line stays");
 });
 

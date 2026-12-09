@@ -19,7 +19,7 @@ function buildBackup(state, chosen, build, now = new Date()) {
     if (p === "job") {
       const job = {};
       for (const k of ["scenario", "intake", "pack", "inspiration"]) if (isObj(state.job[k])) job[k] = state.job[k];
-      parts.job = job;
+      if (Object.keys(job).length) parts.job = job;
     } else parts[p] = state[p];
   }
   return {app: "interview-rack", version: 1, exported: now.toISOString(), build, parts};

@@ -255,8 +255,30 @@ function trendSVG() {
     <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2"/>${dots}
     <text x="${L}" y="${H - 6}">${dl(pts[0].ts)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${dl(pts[pts.length - 1].ts)}</text></svg>`;
 }
+/* Backup card: export, import (with a preview first) and delete all history. Logic in backup.js, wiring in main.js. */
+let BK_PENDING = null;   // a checked backup file waiting for the visitor to confirm the import
+const BK_LABEL = {interviews: "Interviews", settings: "Settings", pool: "Question pool", resume: "Resume", job: "Job"};
+function backupCard() {
+  const day = ts => new Date(ts).toLocaleDateString(undefined, {dateStyle: "medium"});
+  if (BK_PENDING) {
+    const f = BK_PENDING, parts = BACKUP_PARTS.filter(p => f.parts[p] !== undefined);
+    const iv = Array.isArray(f.parts.interviews) ? f.parts.interviews.filter(x => x && typeof x.ts === "number") : [];
+    const range = iv.length ? ` (${day(Math.min(...iv.map(x => x.ts)))} to ${day(Math.max(...iv.map(x => x.ts)))})` : "";
+    const when = Date.parse(f.exported);
+    return `<section class="gc-card card"><h2>Import backup <small>${isNaN(when) ? "" : "exported " + esc(new Date(when).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"}))}${f.build === "self" ? " from a self-hosted copy" : ""}</small></h2>
+      ${parts.length ? parts.map(p => `<div class="field"><label for="bk-in-${p}">${BK_LABEL[p]}<small>${p === "interviews" ? `${iv.length} in the file${range}. Added to yours; nothing is deleted.` : "Replaces what you have now."}</small></label><input id="bk-in-${p}" type="checkbox" data-bkin="${p}" checked></div>`).join("")
+        : '<p class="muted">This file has nothing this version can import.</p>'}
+      <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="bk-apply" ${parts.length ? "" : "disabled"}>Import</button><button class="gc-btn btn" data-act="bk-cancel">Cancel</button></div></section>`;
+  }
+  const tabOnly = CLOUD() && !Local.remember();
+  return `<section class="gc-card card"><h2>Backup</h2>
+    ${BACKUP_PARTS.map(p => `<div class="field"><label for="bk-out-${p}">${BK_LABEL[p]}</label><input id="bk-out-${p}" type="checkbox" data-bkout="${p}" checked></div>`).join("")}
+    <div class="row"><button class="gc-btn btn" data-act="bk-export" id="bk-export">Export</button><button class="gc-btn btn" data-act="bk-import">Import</button>${HIST.length ? '<button class="gc-btn gc-btn--ghost btn danger" data-act="bk-delall">Delete all history</button>' : ""}
+      <input type="file" id="bk-file" accept="application/json,.json" hidden></div>
+    <p class="note">The file is plain text and includes your resume and answers. Keep it somewhere private. AI and speech keys are never included.${tabOnly ? " Remember on this device is off, so anything you import lasts only until you close this tab." : ""}</p></section>`;
+}
 function viewHist() {
-  if (!HIST.length) return `<section class="gc-card card"><h2>History</h2><div class="empty">No sessions yet. Finish an interview and its review is saved here, so you can track your scores by section.</div></section>`;
+  if (!HIST.length) return `<section class="gc-card card"><h2>History</h2><div class="empty">No sessions yet. Finish an interview and its review is saved here, so you can track your scores by section.</div></section>${backupCard()}`;
   const m = secStats(HIST);
   const rows = Object.entries(m).map(([k, v]) => [k, avg(v), v.length]).sort((a, b) => a[1] - b[1]);
   return `<section class="gc-card card"><h2>Progress <small>${HIST.length} sessions saved</small></h2>${trendSVG() || '<p class="muted">Complete two reviewed sessions to see a trend.</p>'}</section>
@@ -267,5 +289,5 @@ function viewHist() {
       return `<div class="hrow"><div><b>${new Date(se.ts).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})}</b>
         <div class="muted" style="font-size:13.5px">${esc(se.personaName || "")}${sessJob(se) ? " &middot; " + esc(sessJob(se)) : ""} &middot; ${ans} answered of ${(se.groups || []).length} &middot; ${fmt(se.secs || 0)} ${a !== null ? "&middot; avg " + a.toFixed(1) + " of 5" : "&middot; no feedback yet"}</div></div>
         <div class="row"><button class="gc-btn btn" data-act="hist-open" data-id="${se.id}">Open review</button><button class="gc-btn gc-btn--ghost btn danger" data-act="hist-del" data-id="${se.id}">Delete</button></div></div>`;
-    }).join("")}</section>`;
+    }).join("")}</section>${backupCard()}`;
 }
