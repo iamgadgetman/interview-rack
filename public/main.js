@@ -10,7 +10,8 @@ function collectBackupState() {
   if (SCEN) job.scenario = SCEN;
   if (CLOUD()) { if (INTAKE) job.intake = INTAKE; if (JOBS[0] && JOBS[0].id) job.pack = JOBS[0]; }
   else if (INSPO.length) job.inspiration = {jobs: INSPO};
-  return {interviews: HIST, settings: S, pool: POOL, resume: {text: RESUME}, job};
+  const settings = Object.fromEntries(Object.entries(S).filter(([k]) => k in DEFAULTS || k === "bank"));   // known settings only, so a stray key field never leaves
+  return {interviews: HIST, settings, pool: POOL, resume: {text: RESUME}, job};
 }
 const bkBuild = () => CLOUD() ? "cloud" : "self";
 const bkTicked = attr => [...document.querySelectorAll(`[data-${attr}]`)].filter(x => x.checked).map(x => x.dataset[attr]);
@@ -31,9 +32,11 @@ async function bkApply(btn) {
   const f = BK_PENDING; if (!f) return;
   btn.disabled = true;
   const {saves, summary} = planImport(HIST, f, bkTicked("bkin"), bkBuild(), {defaults: DEFAULTS, checkPack: v => PackCheck.checkJob(v, builtinIds())});
-  for (const [id, obj] of saves) await Store.save(id, obj);
+  let failed = 0; for (const [id, obj] of saves) if (await Store.save(id, obj) === false) failed++;
   BK_PENDING = null;
-  await Store.loadAll(); applyJob(); render(); banner(importSummaryText(summary));   // applyJob as at boot, so an imported pack or job takes effect now
+  await Store.loadAll(); applyJob(); render();   // applyJob as at boot, so an imported pack or job takes effect now
+  const note = failed ? ` But ${failed} of ${saves.length} items could not be saved` + (CLOUD() ? ": this browser's storage may be full." : " to the server; a copy was kept in this browser.") : "";
+  banner(importSummaryText(summary) + note + (CLOUD() && !Local.remember() ? " Remember on this device is off, so it lasts only until you close this tab." : ""));
 }
 async function endRun() {
   if (!run) return;

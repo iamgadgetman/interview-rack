@@ -7,8 +7,9 @@ const Local = {
   remember() { try { return localStorage.getItem(this.FLAG) === "1"; } catch (e) { return false; } },
   put(id, obj) {
     const v = JSON.stringify(obj);
-    try { sessionStorage.setItem(this.P + id, v); } catch (e) { banner("This browser's storage is full, so the latest change was not kept."); }
-    if (this.remember()) try { localStorage.setItem(this.P + id, v); } catch (e) {}
+    try { sessionStorage.setItem(this.P + id, v); } catch (e) { banner("This browser's storage is full, so the latest change was not kept."); return false; }
+    if (this.remember()) try { localStorage.setItem(this.P + id, v); } catch (e) { return false; }
+    return true;
   },
   drop(id) { for (const st of [sessionStorage, localStorage]) try { st.removeItem(this.P + id); } catch (e) {} },
   read(st, out) {

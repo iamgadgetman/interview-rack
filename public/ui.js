@@ -261,17 +261,18 @@ let BK_PENDING = null;   // a checked backup file waiting for the visitor to con
 const BK_LABEL = {interviews: "Interviews", settings: "Settings", pool: "Question pool", resume: "Resume", job: "Job"};
 function backupCard() {
   const day = ts => new Date(ts).toLocaleDateString(undefined, {dateStyle: "medium"});
+  const tabOnly = CLOUD() && !Local.remember();
   if (BK_PENDING) {
     const f = BK_PENDING, parts = BACKUP_PARTS.filter(p => f.parts[p] !== undefined);
     const iv = Array.isArray(f.parts.interviews) ? f.parts.interviews.filter(x => x && typeof x.ts === "number") : [];
-    const range = iv.length ? ` (${day(Math.min(...iv.map(x => x.ts)))} to ${day(Math.max(...iv.map(x => x.ts)))})` : "";
+    let lo = Infinity, hi = -Infinity; for (const x of iv) { if (x.ts < lo) lo = x.ts; if (x.ts > hi) hi = x.ts; }   // a loop, not a spread: a huge file would overflow the stack
+    const range = iv.length ? ` (${day(lo)} to ${day(hi)})` : "";
     const when = Date.parse(f.exported);
     return `<section class="gc-card card"><h2>Import backup <small>${isNaN(when) ? "" : "exported " + esc(new Date(when).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"}))}${f.build === "self" ? " from a self-hosted copy" : ""}</small></h2>
       ${parts.length ? parts.map(p => `<div class="field"><label for="bk-in-${p}">${BK_LABEL[p]}<small>${p === "interviews" ? `${iv.length} in the file${range}. Added to yours; nothing is deleted.` : "Replaces what you have now."}</small></label><input id="bk-in-${p}" type="checkbox" data-bkin="${p}" checked></div>`).join("")
         : '<p class="muted">This file has nothing this version can import.</p>'}
-      <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="bk-apply" ${parts.length ? "" : "disabled"}>Import</button><button class="gc-btn btn" data-act="bk-cancel">Cancel</button></div></section>`;
+      <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="bk-apply" ${parts.length ? "" : "disabled"}>Import</button><button class="gc-btn btn" data-act="bk-cancel">Cancel</button></div>${tabOnly ? `<p class="note">Remember on this device is off, so anything you import lasts only until you close this tab.</p>` : ""}</section>`;
   }
-  const tabOnly = CLOUD() && !Local.remember();
   return `<section class="gc-card card"><h2>Backup</h2>
     ${BACKUP_PARTS.map(p => `<div class="field"><label for="bk-out-${p}">${BK_LABEL[p]}</label><input id="bk-out-${p}" type="checkbox" data-bkout="${p}" checked></div>`).join("")}
     <div class="row"><button class="gc-btn btn" data-act="bk-export" id="bk-export">Export</button><button class="gc-btn btn" data-act="bk-import">Import</button>${HIST.length ? '<button class="gc-btn gc-btn--ghost btn danger" data-act="bk-delall">Delete all history</button>' : ""}

@@ -81,14 +81,15 @@ const Store = {
   lsGet(k) { try { return JSON.parse(localStorage.getItem("irack:" + k)); } catch (e) { return null; } },
   lsSet(k, v) { try { localStorage.setItem("irack:" + k, JSON.stringify(v)); } catch (e) {} },
   save(id, obj) {
-    if (CLOUD()) { Local.put(id, obj); return Promise.resolve(); }
+    if (CLOUD()) return Promise.resolve(Local.put(id, obj));   // resolves true when kept, false when not
     if (id.startsWith("s_")) { const a = (this.lsGet("sessions") || []).filter(x => x.id !== id); a.push(obj); this.lsSet("sessions", a); }
     else this.lsSet(id, obj);
     const prev = this.chain[id] || Promise.resolve();
     const p = prev.then(async () => {
       const r = await fetch("/api/store/" + id, {method: "PUT", headers: {"content-type": "application/json"}, body: JSON.stringify(obj)});
       if (!r.ok) throw new Error(r.status);
-    }).catch(() => { this.ok = false; banner("Could not save to the server. A copy was kept in this browser."); });
+      return true;
+    }).catch(() => { this.ok = false; banner("Could not save to the server. A copy was kept in this browser."); return false; });
     this.chain[id] = p; return p;
   },
   async del(id) {
