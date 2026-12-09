@@ -358,6 +358,15 @@ function gcSetMe(me) {
   if (!me || (me !== GC_UNKNOWN && me.email !== VAULT.who)) vaultForget();
   if (vaultOn()) { VAULT.who = me.email; if (!VAULT.key) vaultLoad(); }
 }
+// Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
+// may have signed in as someone else. True when the same account is still signed in (or GadgetCraft can't say).
+async function gcStill(who) {
+  const me = await gcMe();
+  if (me === GC_UNKNOWN || (me && me.email === who)) return true;
+  if (me) { gcSetMe(me); GC.known = true; } else vaultSignedOut();
+  render();
+  return false;
+}
 function vaultForget() { Object.assign(VAULT, {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null}); VAULT_NOTE = ""; }
 function vaultSignedOut() { GC.me = null; GC.known = false; GC.step = "email"; gcSeen(null); vaultForget(); }
 // The keys from an unlocked vault go into use the way pasted keys do, without the test request (an unlock costs nothing).
@@ -395,6 +404,7 @@ async function vaultSetup(p1, p2) {
   try {
     const salt = vaultSalt(), key = await vaultDerive(p1, salt);
     const row = {blob: await vaultSeal(key, vaultContents()), salt: b64(salt), kdf: VAULT_KDF};
+    if (!(await gcStill(who))) return false;
     const r = await vaultFetch("PUT", {...row, version: 1});
     const j = await r.json().catch(() => ({}));
     if (gcWho() !== who) return false;
@@ -444,6 +454,7 @@ async function vaultSave() {
 // Another device saved first. Same passphrase (same salt): use its keys. Otherwise lock, keeping this tab's keys.
 async function vaultAdopt(key, salt, who) {
   VAULT.again = false;
+  if (!(await gcStill(who))) return;
   try {
     const r = await vaultFetch("GET");
     if (gcWho() !== who || VAULT.key !== key) return;
@@ -923,7 +934,8 @@ async function cloudBoot() {
   } else {
     if (k && k.key) useKey(k);
     let seen = false; try { seen = sessionStorage.getItem(GC_SEEN) === "1"; } catch (e) {}
-    if (CFG.gcApi && seen) { const me = await gcMe(); if (me !== GC_UNKNOWN) { gcSetMe(me); GC.known = true; } }
+    // In the background: a slow GadgetCraft never holds up the app.
+    if (CFG.gcApi && seen) gcMe().then(me => { if (me !== GC_UNKNOWN) { gcSetMe(me); GC.known = true; render(); } });
   }
   const sk = SpeechKey.get(); if (sk && sk.provider) SPROV = sk.provider; useSpeechKey(!!(sk && sk.key));
   applyJob();

@@ -302,7 +302,7 @@ test("boot checks the sign-in again only in a tab that was signed in", async () 
   t.GC.me = null; t.vaultForget();
   api.seen.length = 0;
   await t.cloudBoot();
-  await settle(t);
+  await waitFor(() => t.VAULT.state === "locked");
   assert.deepEqual(api.seen.map(s => s.path), ["/v1/me", "/v1/vault"]);
   assert.equal(t.VAULT.state, "locked");
 });
@@ -318,4 +318,49 @@ test("a plan check that re-reads the same account keeps the vault open", async (
   t.GC.me = null; t.GC.known = false;   // what a needs_plan reply from GadgetCraft credits does
   vm.runInContext("gcSetMe", c)({ email: "A@example.com", features: { vault: true } });
   assert.equal(t.VAULT.state, "open"); assert.ok(t.VAULT.key);
+});
+
+// ---------- final review fixes ----------
+async function waitFor(fn) { for (let i = 0; i < 400 && !fn(); i++) await new Promise(r => setTimeout(r, 5)); return fn(); }
+
+test("another tab switching accounts is noticed on a 409, and nothing is saved to the new account", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await signIn(c);
+  t.Key.set(AI);
+  await t.vaultSetup(PASS, PASS);
+  await serverVault(c, api, "B", { v: 1, ai: null, speech: null }, "b's own pass 1");
+  const bBlob = api.vaults.B.blob;
+  api.who = "B";   // only the shared cookie changes; this tab hasn't re-read /v1/me
+  t.Key.set({ provider: "anthropic", key: "changed" });
+  await t.vaultSave();
+  await settle(t);
+  assert.equal(t.GC.me.email, "B@example.com", "the tab now knows who is signed in");
+  assert.equal(t.VAULT.key, null); assert.notEqual(t.VAULT.state, "open");
+  assert.equal(api.vaults.B.blob, bBlob);
+});
+
+test("setup re-checks who is signed in, so keys never go to an account the tab doesn't show", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await signIn(c);
+  t.Key.set(AI);
+  api.who = "B";
+  await t.vaultSetup(PASS, PASS);
+  await settle(t);
+  assert.equal(api.puts("B").length, 0);
+  assert.equal(t.GC.me.email, "B@example.com");
+  assert.equal(t.VAULT.state, "none");
+});
+
+test("boot doesn't wait for GadgetCraft in an own-key tab", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await signIn(c);
+  let release;
+  const slow = api.fetch;
+  vm.runInContext("fetch = globalThis.__slow", Object.assign(c, { __slow: (u, i) => new URL(u).pathname === "/v1/me" ? new Promise(r => { release = () => r(slow(u, i)); }) : slow(u, i) }));
+  t.Key.set(AI); t.GC.me = null; t.vaultForget();
+  const done = await Promise.race([t.cloudBoot().then(() => "booted"), new Promise(r => setTimeout(() => r("waited"), 300))]);
+  assert.equal(done, "booted");
+  assert.ok(c.SAMPLE, "the tab's own key is in use");
+  release();
+  assert.ok(await waitFor(() => t.GC.me && t.VAULT.state === "none"));
 });
