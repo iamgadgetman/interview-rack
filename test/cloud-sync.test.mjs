@@ -54,10 +54,10 @@ function fakeApi({ syncOn = true } = {}) {
   return api;
 }
 
-function loadUI(api) {
+function loadUI(api, { session } = {}) {
   const els = {}, el = id => (els[id] ||= { id, value: "", checked: false, textContent: "", hidden: false, dataset: {}, after() {}, scrollIntoView() {} });
   const listeners = {}, winListeners = {};
-  const ctx = { listeners, winListeners, CLOUD: () => true, sessionStorage: memStore(), localStorage: memStore(), CFG: { gcApi: "https://api.example" }, JOBS: [], STT_SEND: null, TTS_FETCH: null,
+  const ctx = { listeners, winListeners, CLOUD: () => true, sessionStorage: session || memStore(), localStorage: memStore(), CFG: { gcApi: "https://api.example" }, JOBS: [], STT_SEND: null, TTS_FETCH: null,
     sttServer: async () => "server", ttsServer: async () => "server", updateMic() {}, renderControls() {}, banners: [], banner(m) { ctx.banners.push(m); },
     document: { addEventListener: (type, fn) => (listeners[type] ||= []).push(fn), querySelector: () => null, getElementById: () => null, createElement: () => el("x"), head: { appendChild() {} } },
     window: { addEventListener: (type, fn) => (winListeners[type] ||= []).push(fn) }, $: s => el(s.replace(/^#/, "")),
@@ -72,7 +72,7 @@ function loadUI(api) {
   for (const f of ["backup.js", "vault.js", "sync.js", "cloud.js"]) vm.runInContext(fs.readFileSync(new URL("../public/" + f, import.meta.url), "utf8"), ctx);
   // core.js's cloud-build Store and main.js's collectBackupState, as the page has them (core.js's hooks are tested in core-sync.test.mjs).
   vm.runInContext(`var HIST = [];
-    Store.save = (id, obj) => { const ok = Local.put(id, obj); if (ok) syncOnSave(id); return Promise.resolve(ok); };
+    Store.save = (id, obj) => { const changed = Local.raw(id) !== JSON.stringify(obj); const ok = Local.put(id, obj); if (ok) syncOnSave(id, changed); return Promise.resolve(ok); };
     Store.del = async id => { Local.drop(id); syncOnDel(id); };
     Store.loadCloud = () => { HIST = Object.entries(Local.all()).filter(([k]) => k.startsWith("s_")).map(([, v]) => v); };
     function collectBackupState() { const d = Local.all(); return {interviews: HIST, settings: d.settings || {}, pool: d.pool, resume: d.resume, job: d.intake ? {intake: d.intake} : {}}; }
@@ -108,7 +108,7 @@ async function ready(c, api) {
   await c.__t.work();
 }
 const docs = c => c.__t.Local.all();
-const pendingIn = c => JSON.parse(c.sessionStorage.getItem("irack:sync:pending") || "[]");
+const pendingIn = c => (JSON.parse(c.sessionStorage.getItem("irack:sync:pending") || "{}").list || []);
 
 test("nothing new is sent while sync is off or the vault is locked", async () => {
   const api = fakeApi({ syncOn: false }), c = loadUI(api), t = c.__t;
@@ -452,4 +452,86 @@ test("privacy page mentions synced history", () => {
   assert.ok(html.includes("<strong>Synced history</strong> (optional): if you turn on sync, your interviews, settings, question pool, resume and job are stored on your GadgetCraft account, encrypted with your saved-keys passphrase so GadgetCraft can't read them. Up to 2 MB; the oldest interviews are removed first. It's deleted after 90 days without signing in, and you can delete it any time by turning sync off, deleting your saved keys, or on your GadgetCraft account page."));
   assert.ok(html.includes("Last updated 2026-12-10"));
   assert.ok(html.includes("(for credits, saved keys or synced history)"));
+});
+
+// ---------- final review fixes ----------
+test("review C1: a pending delete survives a reload and sticks", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  const key = await serverVault(c, api);
+  await serverItem(c, api, key, "s_x", se("s_x"));
+  await ready(c, api);
+  assert.ok(docs(c).s_x);
+  api.down = true;
+  await t.Store.del("s_x"); await t.syncFlush();
+  assert.deepEqual(pendingIn(c), [{ op: "del", id: "s_x" }]);
+  api.down = false;
+  // reload: same tab storage, a fresh page
+  const c2 = loadUI(api, { session: c.sessionStorage }), t2 = c2.__t;
+  await signIn(c2);
+  assert.deepEqual(pendingIn(c2), [{ op: "del", id: "s_x" }], "a page load keeps this account's pending list");
+  assert.equal(await t2.vaultUnlock(PASS), true); await t2.work();
+  assert.equal(docs(c2).s_x, undefined, "the deleted interview does not come back");
+  assert.equal(api.items.A.has("s_x"), false);
+  assert.equal(api.gone.A.get("s_x"), "deleted");
+});
+
+test("review C1: a page load for another account drops the pending list", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true; await t.Store.del("s_x"); await t.syncFlush(); api.down = false;
+  api.who = "B"; api.sync.B = true;
+  const c2 = loadUI(api, { session: c.sessionStorage });
+  await signIn(c2);
+  assert.deepEqual(pendingIn(c2), []);
+});
+
+test("review C1: delete while locked, then unlock: the interview stays deleted", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  const key = await serverVault(c, api);
+  await serverItem(c, api, key, "s_x", se("s_x"));
+  await serverItem(c, api, key, "s_y", se("s_y"));
+  await ready(c, api);
+  t.vaultLock();
+  await t.Store.del("s_x"); await t.Store.del("s_y");
+  assert.equal(await t.vaultUnlock(PASS), true); await t.work();
+  assert.equal(docs(c).s_x, undefined); assert.equal(docs(c).s_y, undefined);
+  assert.ok(!t.hist().some(x => x.id === "s_x" || x.id === "s_y"));
+  assert.equal(api.gone.A.get("s_x"), "deleted"); assert.equal(api.gone.A.get("s_y"), "deleted");
+});
+
+test("review C1: Erase everything keeps pending deletes, so they still reach the account", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true; await t.Store.del("s_x"); await t.syncFlush(); api.down = false;
+  vm.runInContext("wipeAll()", c);
+  assert.deepEqual(pendingIn(c), [{ op: "del", id: "s_x" }]);
+});
+
+test("review I1: the first uploads go oldest interview first", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  t.Local.put("s_new", se("s_new", 0, 300)); t.Local.put("s_old", se("s_old", 0, 100)); t.Local.put("s_mid", se("s_mid", 0, 200));
+  await ready(c, api);
+  assert.deepEqual(api.puts().map(p => p.path).filter(p => p.includes("/s_")), ["/v1/history/s_old", "/v1/history/s_mid", "/v1/history/s_new"]);
+});
+
+test("review I2: a save that changes nothing doesn't move the profile clock or upload", async (tt) => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  t.Local.put("settings", { persona: "ava" });
+  await ready(c, api);
+  const ts = docs(c).profile_ts, n = api.puts().length;
+  tt.mock.timers.enable({ apis: ["setTimeout"] });
+  await t.Store.save("settings", { persona: "ava" });
+  await t.Store.save("s_same", se("s_same"));   // new: uploads
+  tt.mock.timers.tick(6000); tt.mock.timers.reset();
+  await t.syncFlush();
+  const before = api.puts().length;
+  await t.Store.save("s_same", se("s_same"));   // unchanged: no upload
+  await t.syncFlush();
+  assert.equal(docs(c).profile_ts, ts);
+  assert.deepEqual(api.puts().slice(n).map(p => p.path), ["/v1/history/s_same"]);
+  assert.equal(api.puts().length, before);
 });

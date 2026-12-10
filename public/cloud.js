@@ -12,6 +12,8 @@ const Local = {
     return true;
   },
   drop(id) { for (const st of [sessionStorage, localStorage]) try { st.removeItem(this.P + id); } catch (e) {} },
+  // The stored JSON for one doc (this tab's copy first), or null: lets a save tell whether anything changed.
+  raw(id) { try { const v = sessionStorage.getItem(this.P + id); return v !== null ? v : (this.remember() ? localStorage.getItem(this.P + id) : null); } catch (e) { return null; } },
   read(st, out) {
     try { for (let i = 0; i < st.length; i++) { const k = st.key(i); if (k && k.startsWith(this.P)) try { out[k.slice(this.P.length)] = JSON.parse(st.getItem(k)); } catch (e) {} } } catch (e) {}
   },
@@ -22,7 +24,8 @@ const Local = {
     if (on) { try { localStorage.setItem(this.FLAG, "1"); const tab = {}; this.read(sessionStorage, tab); for (const [id, v] of Object.entries(tab)) localStorage.setItem(this.P + id, JSON.stringify(v)); } catch (e) { banner("This browser would not let the app save on the device."); } }
     else this.keys(localStorage).forEach(k => localStorage.removeItem(k));   // switching it off wipes what it saved
   },
-  wipe() { for (const st of [sessionStorage, localStorage]) this.keys(st).forEach(k => st.removeItem(k)); }
+  // Keeps the sync pending list: a delete waiting to reach the account must still get there, or the interview comes back.
+  wipe() { for (const st of [sessionStorage, localStorage]) this.keys(st).filter(k => k !== "irack:sync:pending").forEach(k => st.removeItem(k)); }
 };
 
 /* ---------- the visitor's AI key: memory and this tab only, never sent to the Worker ---------- */
@@ -538,7 +541,7 @@ function vaultCard() {
 function takeField(id) { const f = $("#" + id); if (!f) return ""; const v = f.value; f.value = ""; return v; }
 
 /* ---------- synced history: every interview and one profile, encrypted with the saved-keys key (sync.js), kept in the GadgetCraft account ---------- */
-const SYNC_PENDING = "irack:sync:pending";   // sessionStorage: changes not on GadgetCraft yet, [{op: "put"|"del", id}]
+const SYNC_PENDING = "irack:sync:pending";   // sessionStorage: changes not on GadgetCraft yet, {who, list: [{op: "put"|"del", id}]}
 const SYNC_COPY = {
   remoteOff: "Sync was switched off on another device. This browser keeps its data.",
   vaultChanged: "Your saved keys changed on another device. Unlock again to keep syncing.",
@@ -547,11 +550,17 @@ const SYNC_COPY = {
   setFirst: "Set a passphrase first. It locks your saved keys and your synced history.",
   off: "Sync is off. The copies on your account were deleted. This browser keeps its data.",
   noVault: "Set up saved keys first, then turn on sync."};
+// The list survives a reload (the vault is locked after every reload) and belongs to the account that made it.
 function syncReadPending() {
-  try { const v = JSON.parse(sessionStorage.getItem(SYNC_PENDING)); return Array.isArray(v) ? v.filter(e => e && (e.op === "put" || e.op === "del") && syncIdOk(e.id)) : []; } catch (e) { return []; }
+  try {
+    const v = JSON.parse(sessionStorage.getItem(SYNC_PENDING));
+    const list = v && Array.isArray(v.list) ? v.list.filter(e => e && (e.op === "put" || e.op === "del") && syncIdOk(e.id)) : [];
+    return {who: v && typeof v.who === "string" ? v.who : null, list};
+  } catch (e) { return {who: null, list: []}; }
 }
-const SYNC = {on: false, who: null, flushing: null, again: false, pending: syncReadPending(), note: "", timer: null, work: Promise.resolve(), switching: false, wantOn: false};
-function syncSetPending(list) { SYNC.pending = list; try { sessionStorage.setItem(SYNC_PENDING, JSON.stringify(list)); } catch (e) {} }
+const SYNC_SAVED = syncReadPending();
+const SYNC = {on: false, who: null, pendingWho: SYNC_SAVED.who, flushing: null, again: false, pending: SYNC_SAVED.list, note: "", timer: null, work: Promise.resolve(), switching: false, wantOn: false};
+function syncSetPending(list) { SYNC.pending = list; try { sessionStorage.setItem(SYNC_PENDING, JSON.stringify({who: SYNC.pendingWho, list})); } catch (e) {} }
 function syncQueue(op, id) { syncSetPending(pendingAdd(SYNC.pending, op, id)); }
 const syncFeature = () => !!(vaultOn() && GC.me.features.history_sync === true);
 const syncActive = () => syncFeature() && SYNC.on && VAULT.state === "open" && !!VAULT.key;
@@ -566,7 +575,8 @@ function syncSetMe(me) {
   if (me === GC_UNKNOWN) return;
   const on = !!(me && me.history && me.history.sync_on), who = me ? me.email : null;
   if (SYNC.on && !on && who === SYNC.who && SYNC.pending.length) SYNC.note = SYNC_COPY.remoteOff;
-  if (!on || who !== SYNC.who) syncSetPending([]);
+  // Kept across a page load for the same account; dropped when sync is off or another account signs in.
+  if (!on || who !== SYNC.pendingWho) { SYNC.pendingWho = who; syncSetPending([]); }
   SYNC.on = on; SYNC.who = who;
 }
 function syncRemoteOff() { SYNC.on = false; syncSetPending([]); SYNC.note = SYNC_COPY.remoteOff; }
@@ -596,7 +606,10 @@ async function syncMerge() {
   if (gcWho() !== who || VAULT.key !== key) return;
   const serverGone = (Array.isArray(j.gone) ? j.gone : []).filter(g => g && syncIdOk(g.id));
   syncAddTrimmed(serverGone.filter(g => g.reason === "trimmed").map(g => g.id));
-  const gone = serverGone.concat(syncTrimmedIds().filter(id => !serverGone.some(g => g.id === id)).map(id => ({id, reason: "trimmed"})));
+  // Deletes made here that haven't reached the account yet count as deleted, so the merge never brings them back.
+  const localDeleted = SYNC.pending.filter(e => e.op === "del").map(e => ({id: e.id, reason: "deleted"}));
+  const gone = localDeleted.concat(serverGone.filter(g => !localDeleted.some(x => x.id === g.id)));
+  for (const id of syncTrimmedIds()) if (!gone.some(g => g.id === id)) gone.push({id, reason: "trimmed"});
   const d = Local.all(), seen = d.sync_seen === who;
   const local = Object.entries(d).filter(([k, v]) => k.startsWith("s_") && v && v.id === k).map(([, v]) => v);
   const plan = planSyncMerge({local, items, bad, gone, profile, profileTs: Number(d.profile_ts) || 0, seen});
@@ -703,7 +716,8 @@ function syncCardHtml() {
     <p class="note" id="c-sync-note">${esc(SYNC.note)}</p>`;
 }
 // From the cloud Store (core.js): a kept save, and a delete.
-function syncOnSave(id) {
+function syncOnSave(id, changed = true) {
+  if (!changed) return;   // the same content saved again: not a change, so no new profile time and no upload
   if (SYNC_PROFILE_DOCS.includes(id)) {
     Local.put("profile_ts", Date.now());   // always: the profile's own clock, compared on the next merge
     if (!syncWanted()) return;

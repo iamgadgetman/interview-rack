@@ -9,8 +9,8 @@ function load({ cloud = true, putOk = true, withSync = true } = {}) {
   const calls = [];
   const ctx = { console, JSON, Object, Array, Math, Date, String, Number, Promise, setTimeout, clearTimeout, calls,
     window: {}, document: {}, navigator: {}, localStorage: { getItem: () => null, setItem() {} }, fetch: async () => ({ ok: true }),
-    Local: { put: (id) => { calls.push("put:" + id); return putOk; }, drop: (id) => calls.push("drop:" + id) } };
-  if (withSync) Object.assign(ctx, { syncOnSave: id => calls.push("syncSave:" + id), syncOnDel: id => calls.push("syncDel:" + id) });
+    Local: { raw: id => (id === "same" ? JSON.stringify({ a: 1 }) : null), put: (id) => { calls.push("put:" + id); return putOk; }, drop: (id) => calls.push("drop:" + id) } };
+  if (withSync) Object.assign(ctx, { syncOnSave: (id, changed) => calls.push("syncSave:" + id + ":" + changed), syncOnDel: id => calls.push("syncDel:" + id) });
   vm.createContext(ctx);
   vm.runInContext(src("data.js") + "\n" + src("core.js") + `\n;CFG.mode = ${cloud ? '"cloud"' : '"self"'}; globalThis.__s = Store;`, ctx);
   return ctx;
@@ -20,7 +20,7 @@ test("cloud Store.save tells sync after a kept save, and Store.del after a delet
   const c = load();
   assert.equal(await c.__s.save("s_1", { id: "s_1" }), true);
   await c.__s.del("s_1");
-  assert.deepEqual(c.calls, ["put:s_1", "syncSave:s_1", "drop:s_1", "syncDel:s_1"]);
+  assert.deepEqual(c.calls, ["put:s_1", "syncSave:s_1:true", "drop:s_1", "syncDel:s_1"]);
 });
 
 test("a save the browser couldn't keep is not synced", async () => {
@@ -34,4 +34,11 @@ test("without sync.js loaded, the cloud Store still works", async () => {
   assert.equal(await c.__s.save("s_1", { id: "s_1" }), true);
   await c.__s.del("s_1");
   assert.deepEqual(c.calls, ["put:s_1", "drop:s_1"]);
+});
+
+test("review I2: Store.save tells sync whether the stored copy changed", async () => {
+  const c = load();
+  await c.__s.save("same", { a: 1 });
+  await c.__s.save("same", { a: 2 });
+  assert.deepEqual(c.calls, ["put:same", "syncSave:same:false", "put:same", "syncSave:same:true"]);
 });

@@ -51,6 +51,7 @@ function planSyncMerge({local, items, bad, gone, profile, profileTs, seen}) {
   const ts = Number(profileTs) || 0, theirsAt = profile ? Number(profile.saved_at) || 0 : 0;
   const takeProfile = !!profile && (!seen || theirsAt > ts);
   const uploadProfile = !takeProfile && (!profile || ts > theirsAt);
+  uploads.sort((a, b) => (Number(localById.get(a).ts) || 0) - (Number(localById.get(b).ts) || 0));   // oldest first, so trimming removes the oldest
   return {drops, saves, uploads, takeProfile, uploadProfile,
     summary: {added: summary.added, replacedCopies: summary.replacedCopies, removed: drops.length, bad: badSet.size + summary.skippedBad}};
 }

@@ -82,8 +82,9 @@ const Store = {
   lsSet(k, v) { try { localStorage.setItem("irack:" + k, JSON.stringify(v)); } catch (e) {} },
   save(id, obj) {
     if (CLOUD()) {   // resolves true when kept, false when not; a kept save is also synced when sync is on (cloud.js)
+      const changed = typeof Local.raw === "function" ? Local.raw(id) !== JSON.stringify(obj) : true;
       const ok = Local.put(id, obj);
-      if (ok && typeof syncOnSave === "function") syncOnSave(id);
+      if (ok && typeof syncOnSave === "function") syncOnSave(id, changed);
       return Promise.resolve(ok);
     }
     if (id.startsWith("s_")) { const a = (this.lsGet("sessions") || []).filter(x => x.id !== id); a.push(obj); this.lsSet("sessions", a); }

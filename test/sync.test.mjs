@@ -116,3 +116,8 @@ test("pendingAdd: last op per id wins", () => {
   assert.strictEqual(before.length, 2, "returns a new array");
   assert.deepStrictEqual(plain(S.pendingAdd(l, "put", "profile")), [{ op: "del", id: "s_a" }, { op: "put", id: "profile" }]);
 });
+
+test("review I1: planSyncMerge uploads oldest interview first", () => {
+  const m = merge({ local: [se("s_c", 0, 30), se("s_a", 0, 10), se("s_b", 0, 20)] });
+  assert.deepStrictEqual(m.uploads, ["s_a", "s_b", "s_c"]);
+});
