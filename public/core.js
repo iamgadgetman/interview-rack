@@ -81,7 +81,12 @@ const Store = {
   lsGet(k) { try { return JSON.parse(localStorage.getItem("irack:" + k)); } catch (e) { return null; } },
   lsSet(k, v) { try { localStorage.setItem("irack:" + k, JSON.stringify(v)); } catch (e) {} },
   save(id, obj) {
-    if (CLOUD()) return Promise.resolve(Local.put(id, obj));   // resolves true when kept, false when not
+    if (CLOUD()) {   // resolves true when kept, false when not; a kept save is also synced when sync is on (cloud.js)
+      const changed = typeof Local.raw === "function" ? Local.raw(id) !== JSON.stringify(obj) : true;
+      const ok = Local.put(id, obj);
+      if (ok && typeof syncOnSave === "function") syncOnSave(id, changed);
+      return Promise.resolve(ok);
+    }
     if (id.startsWith("s_")) { const a = (this.lsGet("sessions") || []).filter(x => x.id !== id); a.push(obj); this.lsSet("sessions", a); }
     else this.lsSet(id, obj);
     const prev = this.chain[id] || Promise.resolve();
@@ -93,7 +98,7 @@ const Store = {
     this.chain[id] = p; return p;
   },
   async del(id) {
-    if (CLOUD()) return Local.drop(id);
+    if (CLOUD()) { Local.drop(id); if (typeof syncOnDel === "function") syncOnDel(id); return; }
     if (id.startsWith("s_")) this.lsSet("sessions", (this.lsGet("sessions") || []).filter(x => x.id !== id));
     try { await fetch("/api/store/" + id, {method: "DELETE"}); } catch (e) {}
   },
