@@ -344,8 +344,13 @@ const VAULT_COPY = {
   open: "Your keys are saved to your account. Changes to your keys are saved there too.",
   wrong: "That passphrase doesn't open your saved keys.",
   conflict: "Your saved keys were changed on another device, so this tab now uses those.",
-  unreachable: "Couldn't reach GadgetCraft. The keys in this tab still work."};
+  unreachable: "Couldn't reach GadgetCraft. The keys in this tab still work.",
+  replaced: "Your saved keys were replaced on another device. Unlock them with that device's passphrase. The keys in this tab still work.",
+  deleted: "Your saved keys were deleted on another device. The keys in this tab still work.",
+  noPlan: "Your saved keys use GadgetCraft credits, but this account has no plan. Pick another provider under Your AI."};
 let VAULT_NOTE = "";
+// Vault work can finish late (600,000 PBKDF2 rounds, network): redraw only on the Your job tab, never mid-interview.
+const vaultRender = () => { if (view === "intake") render(); };
 const vaultOn = () => !!(CFG.gcApi && GC.me && GC.me !== GC_UNKNOWN && GC.me.features && GC.me.features.vault === true);
 const vaultFetch = (method, body) => fetch(CFG.gcApi + "/v1/vault", {method, credentials: "include", referrerPolicy: "no-referrer",
   ...(body ? {headers: {"content-type": "application/json"}, body: JSON.stringify(body)} : {})});
@@ -364,7 +369,7 @@ async function gcStill(who) {
   const me = await gcMe();
   if (me === GC_UNKNOWN || (me && me.email === who)) return true;
   if (me) { gcSetMe(me); GC.known = true; } else vaultSignedOut();
-  render();
+  vaultRender();
   return false;
 }
 function vaultForget() { Object.assign(VAULT, {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null}); VAULT_NOTE = ""; }
@@ -372,13 +377,25 @@ function vaultSignedOut() { GC.me = null; GC.known = false; GC.step = "email"; g
 // The keys from an unlocked vault go into use the way pasted keys do, without the test request (an unlock costs nothing).
 function vaultApply(obj) {
   const ai = obj && obj.ai, sp = obj && obj.speech;
-  if (ai && PROVIDERS[ai.provider]) { Key.set(ai); useKey(ai); }
+  if (ai && PROVIDERS[ai.provider]) {
+    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) VAULT_NOTE = VAULT_COPY.noPlan;   // credits need a plan
+    else { Key.set(ai); useKey(ai); }
+  }
   if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
 }
 // Reads the account's vault: "locked" when there is one, "none" when not, "unknown" when GadgetCraft can't say.
-async function vaultLoad() {
-  if (!vaultOn() || VAULT.key) return;
+// A second call while a load for the same account runs gets that same load. While an unlock, setup or save is
+// under way (busy) nothing new is read: replacing VAULT.row then would make a correct unlock fail.
+let VAULT_LOADING = null;
+function vaultLoad() {
   const who = gcWho();
+  if (VAULT_LOADING && VAULT_LOADING.who === who) return VAULT_LOADING.p;
+  if (!vaultOn() || VAULT.key || VAULT.busy) return Promise.resolve();
+  const p = vaultLoadNow(who).finally(() => { if (VAULT_LOADING && VAULT_LOADING.p === p) VAULT_LOADING = null; });
+  VAULT_LOADING = {who, p};
+  return p;
+}
+async function vaultLoadNow(who) {
   let state = "unknown", row = null, status = 0;
   VAULT.busy = true;
   try {
@@ -389,18 +406,18 @@ async function vaultLoad() {
   } catch (e) {}
   if (gcWho() !== who || VAULT.key) return;   // signed out, another account, or unlocked meanwhile
   VAULT.busy = false;
-  if (status === 401) { vaultSignedOut(); render(); return; }
+  if (status === 401) { vaultSignedOut(); vaultRender(); return; }
   VAULT.state = state; VAULT.row = state === "locked" ? row : null;
   if (state !== "none") VAULT.step = "";
   if (VAULT_NOTE === VAULT_COPY.unreachable) VAULT_NOTE = "";
-  render();
+  vaultRender();
 }
 async function vaultSetup(p1, p2) {
   const err = vaultPassCheck(p1, p2);
-  if (err) { VAULT_NOTE = err; render(); return false; }
+  if (err) { VAULT_NOTE = err; vaultRender(); return false; }
   if (!vaultOn() || VAULT.busy) return false;
   const who = gcWho();
-  VAULT.busy = true; VAULT_NOTE = ""; render();
+  VAULT.busy = true; VAULT_NOTE = ""; vaultRender();
   try {
     const salt = vaultSalt(), key = await vaultDerive(p1, salt);
     const row = {blob: await vaultSeal(key, vaultContents()), salt: b64(salt), kdf: VAULT_KDF};
@@ -413,13 +430,13 @@ async function vaultSetup(p1, p2) {
     else if (r.status === 409) { VAULT.busy = false; await vaultLoad(); }   // another device saved keys first: unlock those instead
     else VAULT_NOTE = VAULT_COPY.unreachable;
   } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
-  finally { VAULT.busy = false; render(); }
+  finally { VAULT.busy = false; vaultRender(); }
   return false;
 }
 async function vaultUnlock(pass) {
   const row = VAULT.row, who = gcWho();
   if (!vaultOn() || VAULT.state !== "locked" || !row || VAULT.busy) return false;
-  VAULT.busy = true; VAULT_NOTE = ""; render();
+  VAULT.busy = true; VAULT_NOTE = ""; vaultRender();
   try {
     const key = await vaultDerive(String(pass || ""), unb64(row.salt));
     const obj = await vaultOpen(key, row.blob);
@@ -428,7 +445,7 @@ async function vaultUnlock(pass) {
     vaultApply(obj);
     return true;
   } catch (e) { VAULT_NOTE = VAULT_COPY.wrong; return false; }
-  finally { VAULT.busy = false; render(); }
+  finally { VAULT.busy = false; vaultRender(); }
 }
 // Re-encrypts this tab's keys and saves them, while unlocked. A 409 never overwrites: see vaultAdopt.
 async function vaultSave() {
@@ -447,36 +464,40 @@ async function vaultSave() {
     else VAULT_NOTE = VAULT_COPY.unreachable;
   } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
   finally {
-    VAULT.busy = false; render();
+    VAULT.busy = false; vaultRender();
     if (VAULT.again) { VAULT.again = false; vaultSave(); }
   }
 }
-// Another device saved first. Same passphrase (same salt): use its keys. Otherwise lock, keeping this tab's keys.
+// Another device saved first. Same passphrase (same salt): use its keys. A new passphrase: lock on that vault,
+// keeping this tab's keys. Deleted there: back to setup. GadgetCraft unreachable: stay unlocked; the next save retries.
 async function vaultAdopt(key, salt, who) {
   VAULT.again = false;
   if (!(await gcStill(who))) return;
-  try {
-    const r = await vaultFetch("GET");
-    if (gcWho() !== who || VAULT.key !== key) return;
-    if (r.status === 401) { vaultSignedOut(); return; }
-    const row = r.ok ? await r.json() : null;
-    if (row && row.salt === salt) {
+  let r = null, row = null;
+  try { r = await vaultFetch("GET"); row = r.ok ? await r.json() : null; } catch (e) { r = null; }
+  if (gcWho() !== who || VAULT.key !== key) return;
+  if (r && r.status === 401) { vaultSignedOut(); return; }
+  if (!r || (!r.ok && r.status !== 404)) { VAULT_NOTE = VAULT_COPY.unreachable; return; }
+  if (r.status === 404) { Object.assign(VAULT, {key: null, row: null, state: "none", step: ""}); VAULT_NOTE = VAULT_COPY.deleted; return; }
+  if (row && row.salt === salt) {
+    try {
       const obj = await vaultOpen(key, row.blob);
       if (gcWho() !== who || VAULT.key !== key) return;
-      VAULT.row = row; vaultApply(obj); VAULT_NOTE = VAULT_COPY.conflict;
+      VAULT.row = row; VAULT_NOTE = VAULT_COPY.conflict; vaultApply(obj);
       return;
-    }
-  } catch (e) {}
-  if (gcWho() !== who || VAULT.key !== key) return;
+    } catch (e) {}
+    if (gcWho() !== who || VAULT.key !== key) return;
+  }
+  if (row && row.blob && row.salt) { Object.assign(VAULT, {key: null, row, state: "locked"}); VAULT_NOTE = VAULT_COPY.replaced; return; }
   Object.assign(VAULT, {key: null, row: null, state: "unknown"}); VAULT_NOTE = "";
   VAULT.busy = false;
   await vaultLoad();
 }
-function vaultLock() { Object.assign(VAULT, {key: null, again: false}); if (VAULT.row) VAULT.state = "locked"; VAULT_NOTE = ""; render(); }
+function vaultLock() { Object.assign(VAULT, {key: null, again: false}); if (VAULT.row) VAULT.state = "locked"; VAULT_NOTE = ""; vaultRender(); }
 async function vaultDelete() {
   if (!vaultOn() || VAULT.busy) return;
   const who = gcWho();
-  VAULT.busy = true; VAULT_NOTE = ""; render();
+  VAULT.busy = true; VAULT_NOTE = ""; vaultRender();
   try {
     const r = await vaultFetch("DELETE");
     if (gcWho() !== who) return;
@@ -484,7 +505,7 @@ async function vaultDelete() {
     else if (r.status === 401) vaultSignedOut();
     else VAULT_NOTE = VAULT_COPY.unreachable;
   } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
-  finally { VAULT.busy = false; render(); }
+  finally { VAULT.busy = false; vaultRender(); }
 }
 function vaultCard() {
   if (!vaultOn()) return "";

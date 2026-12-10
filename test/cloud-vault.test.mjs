@@ -278,8 +278,8 @@ test("delete removes the server vault and returns to the setup state", async () 
 test("an unreachable server leaves the tab working and says so", async () => {
   const api = fakeApi(), c = loadUI(api), t = c.__t;
   t.Key.set(AI);
-  vm.runInContext("gcSetMe", c)({ email: "A@example.com", features: { vault: true } });
   api.down = true;
+  vm.runInContext("gcSetMe", c)({ email: "A@example.com", features: { vault: true } });
   await t.vaultLoad();
   assert.equal(t.VAULT.state, "unknown");
   assert.ok(view(t).includes(UNREACHABLE));
@@ -363,4 +363,108 @@ test("boot doesn't wait for GadgetCraft in an own-key tab", async () => {
   assert.ok(c.SAMPLE, "the tab's own key is in use");
   release();
   assert.ok(await waitFor(() => t.GC.me && t.VAULT.state === "none"));
+});
+
+// ---------- deferred minors from the 4a final review ----------
+const REPLACED = "Your saved keys were replaced on another device. Unlock them with that device's passphrase. The keys in this tab still work.";
+const DELETED = "Your saved keys were deleted on another device. The keys in this tab still work.";
+const NO_PLAN = "Your saved keys use GadgetCraft credits, but this account has no plan. Pick another provider under Your AI.";
+
+test("M-1: a sign-in refresh during unlock doesn't make a correct unlock fail", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: AI, speech: null });
+  await signIn(c);
+  assert.equal(t.VAULT.state, "locked");
+  const unlocking = t.vaultUnlock(PASS);
+  await t.vaultLoad();   // e.g. gcSetMe after a plan re-check, while the passphrase is still being worked on
+  assert.equal(await unlocking, true);
+  assert.equal(t.VAULT.state, "open");
+  assert.deepEqual(plain(t.Key.get()), AI);
+});
+
+test("M-2: a vault replaced or deleted on another device says so", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await signIn(c);
+  t.Key.set(AI);
+  await t.vaultSetup(PASS, PASS);
+  await serverVault(c, api, "A", { v: 1, ai: null, speech: null }, "another pass 9", 2);
+  t.Key.set({ provider: "anthropic", key: "mine" });
+  await t.vaultSave();
+  assert.equal(t.VAULT.state, "locked");
+  assert.equal(t.vaultNote(), REPLACED);
+  assert.ok(view(t).includes(REPLACED.replace(/'/g, "'")));
+  assert.deepEqual(plain(t.Key.get()), { provider: "anthropic", key: "mine" });
+
+  const api2 = fakeApi(), c2 = loadUI(api2), t2 = c2.__t;
+  await signIn(c2);
+  t2.Key.set(AI);
+  await t2.vaultSetup(PASS, PASS);
+  delete api2.vaults.A;
+  t2.Key.set({ provider: "anthropic", key: "mine" });
+  await t2.vaultSave();
+  assert.equal(t2.VAULT.state, "none");
+  assert.equal(t2.vaultNote(), DELETED);
+  assert.deepEqual(plain(t2.Key.get()), { provider: "anthropic", key: "mine" });
+  assert.equal(api2.vaults.A, undefined, "nothing re-created");
+});
+
+test("M-3: a network blip during the 409 re-read keeps the vault unlocked", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await signIn(c);
+  t.Key.set(AI);
+  await t.vaultSetup(PASS, PASS);
+  const key = t.VAULT.key;
+  const other = { v: 1, ai: { provider: "openrouter", key: "other", model: "m" }, speech: null };
+  api.vaults.A = { ...api.vaults.A, blob: await t.vaultSeal(key, other), version: 2 };
+  const real = c.fetch;
+  c.fetch = async (url, init = {}) => {
+    const r = await real(url, init);
+    if (r.status === 409) api.down = true;   // the network drops right after the conflict
+    return r;
+  };
+  t.Key.set({ provider: "anthropic", key: "mine" });
+  await t.vaultSave();
+  assert.equal(t.VAULT.state, "open");
+  assert.equal(t.VAULT.key, key);
+  assert.equal(t.vaultNote(), UNREACHABLE);
+  api.down = false; c.fetch = real;
+  t.Key.set({ provider: "anthropic", key: "mine2" });
+  await t.vaultSave();
+  assert.deepEqual(plain(t.Key.get()), other.ai);
+  assert.equal(t.vaultNote(), CONFLICT);
+});
+
+test("M-4: late vault work redraws only the Your job tab", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  let renders = 0;
+  c.render = () => { renders++; };
+  c.view = "run";
+  await signIn(c);
+  t.Key.set(AI);
+  await t.vaultSetup(PASS, PASS);
+  t.vaultLock();
+  await t.vaultDelete();
+  assert.equal(renders, 0, "no redraw in the middle of an interview");
+  c.view = "intake";
+  await t.vaultLoad();
+  assert.ok(renders > 0);
+});
+
+test("M-6: unlocking a vault that holds the GadgetCraft provider needs a plan", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  const speech = { provider: "groq", key: "k2" };
+  await serverVault(c, api, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech });
+  await signIn(c);
+  assert.equal(await t.vaultUnlock(PASS), true);
+  assert.notEqual(t.Key.get() && t.Key.get().provider, "gadgetcraft");
+  assert.deepEqual(plain(t.SpeechKey.get()), speech, "the speech key still applies");
+  assert.equal(t.vaultNote(), NO_PLAN);
+
+  const api2 = fakeApi(), c2 = loadUI(api2), t2 = c2.__t;
+  await serverVault(c2, api2, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  await signIn(c2);
+  t2.GC.me.tier = "lite";
+  assert.equal(await t2.vaultUnlock(PASS), true);
+  assert.equal(t2.Key.get().provider, "gadgetcraft");
+  assert.equal(t2.vaultNote(), "");
 });
