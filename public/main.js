@@ -81,12 +81,12 @@ document.addEventListener("click", ev => {
     case "screen-preset": screenPreset(); break;
     case "resume-save": saveResume(); break;
     case "hist-open": rv = HIST.find(h => h.id === id); if (rv) { view = "review"; render(); } break;
-    case "hist-del": armConfirm(el, "Click again to delete", async () => { await Store.del(id); HIST = HIST.filter(h => h.id !== id); render(); }); break;
+    case "hist-del": armConfirm(el, typeof syncConfirm === "function" ? syncConfirm("Click again to delete", "Click again to delete from every device synced to your account") : "Click again to delete", async () => { await Store.del(id); HIST = HIST.filter(h => h.id !== id); render(); }); break;
     case "bk-export": bkExport(); break;
     case "bk-import": { const fi = $("#bk-file"); if (fi) { fi.value = ""; fi.click(); } break; }
     case "bk-apply": bkApply(el); break;
     case "bk-cancel": BK_PENDING = null; render(); break;
-    case "bk-delall": armConfirm(el, "Click again to delete all interviews", async () => { for (const se of HIST) await Store.del(se.id); HIST = []; render(); }); break;
+    case "bk-delall": armConfirm(el, typeof syncConfirm === "function" ? syncConfirm("Click again to delete all interviews", "Click again to delete all interviews from every device synced to your account") : "Click again to delete all interviews", async () => { for (const se of HIST) await Store.del(se.id); HIST = []; render(); }); break;
     case "run-fb": runFeedback(rv); break;
     case "stop-fb": if (fbAbort) fbAbort.abort(); break;
     case "retry-fb": { const i = +el.dataset.i; if (!SAMPLE) break; rv.groups[i].fb = null; fbAbort = new AbortController(); fbBusy = true; $("#fbctl").innerHTML = fbControls(rv);

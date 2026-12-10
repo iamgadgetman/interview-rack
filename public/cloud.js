@@ -429,7 +429,7 @@ async function vaultSetup(p1, p2) {
     const r = await vaultFetch("PUT", {...row, version: 1});
     const j = await r.json().catch(() => ({}));
     if (gcWho() !== who) return false;
-    if (r.ok) { Object.assign(VAULT, {key, row: {...row, version: j.version, updated_at: j.updated_at}, state: "open", step: ""}); syncAfterUnlock(); return true; }
+    if (r.ok) { Object.assign(VAULT, {key, row: {...row, version: j.version, updated_at: j.updated_at}, state: "open", step: ""}); if (SYNC.wantOn) { SYNC.wantOn = false; SYNC.work = SYNC.work.then(() => syncSwitch(true)).catch(() => {}); } else syncAfterUnlock(); return true; }
     if (r.status === 401) vaultSignedOut();
     else if (r.status === 409) { VAULT.busy = false; await vaultLoad(); }   // another device saved keys first: unlock those instead
     else VAULT_NOTE = VAULT_COPY.unreachable;
@@ -506,7 +506,7 @@ async function vaultDelete() {
   try {
     const r = await vaultFetch("DELETE");
     if (gcWho() !== who) return;
-    if (r.ok) vaultForget();   // the keys in this tab stay
+    if (r.ok) { vaultForget(); SYNC.on = false; syncSetPending([]); }   // the keys in this tab stay; GadgetCraft deleted synced history too
     else if (r.status === 401) vaultSignedOut();
     else VAULT_NOTE = VAULT_COPY.unreachable;
   } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
@@ -532,7 +532,7 @@ function vaultCard() {
       <button class="gc-btn btn" data-act="c-vault-cancel" ${busy}>Cancel</button></div>`;
   else body = `<p class="note">${esc(VAULT_COPY.none)}</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-start" ${busy}>Save my keys to my account</button></div>`;
-  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(VAULT_NOTE)}</p></section>`;
+  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(VAULT_NOTE)}</p>${syncCardHtml()}</section>`;
 }
 // Reads a passphrase field and empties it straight away.
 function takeField(id) { const f = $("#" + id); if (!f) return ""; const v = f.value; f.value = ""; return v; }
@@ -543,11 +543,14 @@ const SYNC_COPY = {
   remoteOff: "Sync was switched off on another device. This browser keeps its data.",
   vaultChanged: "Your saved keys changed on another device. Unlock again to keep syncing.",
   tooBig: "An interview is too big to sync (over 512 KB). It stays in this browser.",
-  took: "This browser took the settings, question pool, resume and job from your account."};
+  took: "This browser took the settings, question pool, resume and job from your account.",
+  setFirst: "Set a passphrase first. It locks your saved keys and your synced history.",
+  off: "Sync is off. The copies on your account were deleted. This browser keeps its data.",
+  noVault: "Set up saved keys first, then turn on sync."};
 function syncReadPending() {
   try { const v = JSON.parse(sessionStorage.getItem(SYNC_PENDING)); return Array.isArray(v) ? v.filter(e => e && (e.op === "put" || e.op === "del") && syncIdOk(e.id)) : []; } catch (e) { return []; }
 }
-const SYNC = {on: false, who: null, flushing: null, again: false, pending: syncReadPending(), note: "", timer: null, work: Promise.resolve()};
+const SYNC = {on: false, who: null, flushing: null, again: false, pending: syncReadPending(), note: "", timer: null, work: Promise.resolve(), switching: false, wantOn: false};
 function syncSetPending(list) { SYNC.pending = list; try { sessionStorage.setItem(SYNC_PENDING, JSON.stringify(list)); } catch (e) {} }
 function syncQueue(op, id) { syncSetPending(pendingAdd(SYNC.pending, op, id)); }
 const syncFeature = () => !!(vaultOn() && GC.me.features.history_sync === true);
@@ -665,6 +668,39 @@ async function syncSend(e, key) {
   if (r.status === 410) { if (j.reason === "trimmed") syncAddTrimmed([e.id]); return "done"; }
   if (r.status === 413) { SYNC.note = SYNC_COPY.tooBig; return "done"; }
   return "stop";
+}
+// The account's one switch. On needs the vault unlocked (and set up first if there is none), then merges.
+// Off deletes the copies on GadgetCraft and stops every browser; each keeps its own data.
+async function syncSwitch(on) {
+  if (!syncFeature() || SYNC.switching) return;
+  if (on && VAULT.state !== "open") {
+    if (VAULT.state === "none") { SYNC.wantOn = true; VAULT.step = "setup"; VAULT_NOTE = SYNC_COPY.setFirst; }
+    vaultRender(); return;
+  }
+  const who = gcWho();
+  SYNC.switching = true; SYNC.note = ""; vaultRender();
+  try {
+    const r = await syncFetch("PUT", "/sync", {on});
+    const j = await r.json().catch(() => ({}));
+    if (gcWho() !== who) return;
+    if (r.status === 401) { vaultSignedOut(); return; }
+    if (!r.ok) { SYNC.note = j.error === "no_vault" ? SYNC_COPY.noVault : VAULT_COPY.unreachable; return; }
+    SYNC.on = !!j.sync_on; SYNC.who = who;
+    if (!SYNC.on) { syncSetPending([]); clearTimeout(SYNC.timer); SYNC.timer = null; SYNC.note = SYNC_COPY.off; }
+  } catch (e) { SYNC.note = VAULT_COPY.unreachable; return; }
+  finally { SYNC.switching = false; vaultRender(); }
+  if (SYNC.on && syncActive()) { await syncMerge(); await syncFlush(); }
+}
+// Confirm text for deletes (main.js): say so when the delete reaches every synced device.
+const syncConfirm = (base, synced) => syncWanted() ? synced : base;
+function syncCardHtml() {
+  if (!syncFeature()) return "";
+  const locked = VAULT.state === "locked", off = locked || VAULT.state === "unknown" || VAULT.busy || SYNC.switching;
+  const n = SYNC.pending.length;
+  return `<div class="field"><label for="c-sync">Sync to my account<small>Your interviews, settings, question pool, resume and job, encrypted with your passphrase. Up to 2 MB. Deleted after 90 days without signing in.</small></label>
+      <input id="c-sync" type="checkbox"${SYNC.on ? " checked" : ""}${off ? " disabled" : ""}></div>
+    ${locked ? '<p class="note">Unlock your saved keys to change this.</p>' : ""}${n ? `<p class="note">${plural(n, "change", "changes")} not synced yet.</p>` : ""}
+    <p class="note" id="c-sync-note">${esc(SYNC.note)}</p>`;
 }
 // From the cloud Store (core.js): a kept save, and a delete.
 function syncOnSave(id) {
@@ -1024,16 +1060,16 @@ document.addEventListener("click", ev => {
   else if (a === "c-skey-save") saveSpeechKey();
   else if (a === "c-skey-clear") { SpeechKey.clear(); useSpeechKey(false); render(); vaultSave(); }
   else if (a === "c-vault-start") { VAULT.step = "setup"; VAULT_NOTE = ""; render(); }
-  else if (a === "c-vault-cancel") { VAULT.step = ""; VAULT_NOTE = ""; render(); }
+  else if (a === "c-vault-cancel") { VAULT.step = ""; VAULT_NOTE = ""; SYNC.wantOn = false; render(); }
   else if (a === "c-vault-setup") vaultSetup(takeField("c-vault-p1"), takeField("c-vault-p2"));
   else if (a === "c-vault-unlock") vaultUnlock(takeField("c-vault-pass"));
   else if (a === "c-vault-lock") vaultLock();
-  else if (a === "c-vault-delete") armConfirm(el, "Click again to delete saved keys", vaultDelete);
+  else if (a === "c-vault-delete") armConfirm(el, SYNC.on ? "Click again to delete saved keys and synced history" : "Click again to delete saved keys", vaultDelete);
   else if (a === "c-vault-retry") { VAULT_NOTE = ""; vaultLoad(); }
   else if (a === "c-fetch") fetchInto(el.dataset.for);
   else if (a === "c-build") buildInterview();
   else if (a === "c-use") useDraft();
-  else if (a === "c-wipe") armConfirm(el, "Click again to erase everything", wipeAll);
+  else if (a === "c-wipe") armConfirm(el, vaultOn() ? "Click again to erase this browser's data (your account copies stay)" : "Click again to erase everything", wipeAll);
   else if (a === "f-tab") { readFind(); FIND.tab = el.dataset.v; FIND.msg = ""; FIND.results = []; render(); }
   else if (a === "f-search") runFind("search");
   else if (a === "f-company") runFind("company");
@@ -1052,7 +1088,12 @@ document.addEventListener("change", async ev => {
   const t = ev.target;
   if (t.id === "c-sprov") { SPROV = t.value; render(); const k = SpeechKey.get(); if (k && k.provider !== SPROV) $("#c-skey-note").textContent = "Paste a key for " + SPEECH[SPROV].name + ", then press Use this speech key. Until then your " + SPEECH[k.provider].name + " key stays in use."; }
   else if (t.id === "c-prov") { INTAKE.provider = t.value; INTAKE.model = ""; INTAKE.quick = ""; saveIntakeSoon(); render(); if (t.value === "openrouter") loadModelList(); }
-  else if (t.id === "c-remember") { Local.setRemember(t.checked); if (t.checked) Object.entries({settings: S, pool: POOL, intake: INTAKE, resume: {text: RESUME}}).forEach(([k, v]) => Store.save(k, v)); }
+  else if (t.id === "c-remember") {
+    // Re-keeping the same data on the device is not a change, so it goes straight to Local (no sync, no profile clock).
+    if (!t.checked) vaultLock();   // like Erase everything: this browser stops syncing until the next unlock
+    Local.setRemember(t.checked); if (t.checked) Object.entries({settings: S, pool: POOL, intake: INTAKE, resume: {text: RESUME}}).forEach(([k, v]) => Local.put(k, v));
+  }
+  else if (t.id === "c-sync") await syncSwitch(t.checked);
   else if (t.id === "c-listing-file" || t.id === "c-resume-file") {
     const id = t.dataset.for, note = $(`#c-${id}-note`), f = t.files && t.files[0]; if (!f) return;
     note.textContent = "Reading " + f.name + "...";
@@ -1081,6 +1122,7 @@ async function loadModelList() {
   const dl = $("#c-models"); if (dl) dl.innerHTML = MODELS.map(id => `<option value="${esc(id)}">`).join("");
 }
 function wipeAll() {
+  vaultLock();   // this browser only: the account's saved keys and synced history stay
   Local.wipe(); Key.clear(); SpeechKey.clear();
   location.reload();
 }

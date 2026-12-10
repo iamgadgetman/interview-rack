@@ -295,7 +295,7 @@ test("privacy page is true with and without a GadgetCraft sign-in", () => {
   const text = h.replace(/<[^>]+>/g, "");
   // each no-account claim survives only with a qualifier in the same sentence or list item
   for (const [claim, qual] of [
-    [/GadgetCraft stores nothing about you/, /Unless you sign in to GadgetCraft \(for credits or saved keys\), GadgetCraft stores nothing about you/],
+    [/GadgetCraft stores nothing about you/, /Unless you sign in to GadgetCraft \(for credits, saved keys or synced history\), GadgetCraft stores nothing about you/],
     [/Your keys and this content never pass through GadgetCraft's server\./, null],
     [/no accounts, no sign-in, and no email collected/i, /Unless you sign in to GadgetCraft: no accounts, no sign-in, and no email collected/],
     [/no cookies set by this app\./, null],
@@ -307,7 +307,7 @@ test("privacy page is true with and without a GadgetCraft sign-in", () => {
   assert.match(text, /unless you choose GadgetCraft credits/);
   assert.match(text, /cookie/); assert.match(text, /Stay signed in/); assert.match(text, /hashed/); assert.match(text, /cleared after about a day/);
   assert.match(text, /Delete your account at gadgetcraft\.cloud\/account|delete your account at gadgetcraft\.cloud\/account/);
-  assert.match(text, /Last updated 2026-12-09/);
+  assert.match(text, /Last updated 2026-12-10/);
   assert.match(text, /encrypts them with a passphrase only you know/); assert.match(text, /can't read them/);
   assert.match(text, /doesn't store it/, "the pass-through line stays");
 });

@@ -63,9 +63,9 @@ function loadUI(api) {
     window: { addEventListener: (type, fn) => (winListeners[type] ||= []).push(fn) }, $: s => el(s.replace(/^#/, "")),
     esc: s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
     opt: (vals, cur) => vals.map(([v, l]) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${l}</option>`).join(""),
-    errCopy: e => "copy:" + (e && e.code), AIC: () => "Claude", S: {}, RESUME: "", SAMPLE: null, view: "", Store: {},
+    errCopy: e => "copy:" + (e && e.code), AIC: () => "Claude", S: {}, POOL: {}, RESUME: "", location: { reload() {} }, SAMPLE: null, view: "", Store: {},
     DEFAULTS: { persona: "marcus", count: 10, name: "" }, PackCheck: { checkJob: v => v }, builtinIds: () => ({}),
-    armConfirm: (_el, _label, fn) => fn(), applyJob() {}, render() {}, makeSample: send => ({ send }), fetch: api.fetch,
+    armConfirm: (_el, label, fn) => { ctx.lastConfirm = label; return fn(); }, applyJob() {}, render() {}, makeSample: send => ({ send }), fetch: api.fetch,
     setTimeout: (...a) => setTimeout(...a), clearTimeout: (...a) => clearTimeout(...a),
     crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, btoa, atob, FormData, Blob, JSON, String, Object, Array, Number, Math, Map, Set, Date, Promise, console };
   vm.createContext(ctx);
@@ -77,7 +77,7 @@ function loadUI(api) {
     Store.loadCloud = () => { HIST = Object.entries(Local.all()).filter(([k]) => k.startsWith("s_")).map(([, v]) => v); };
     function collectBackupState() { const d = Local.all(); return {interviews: HIST, settings: d.settings || {}, pool: d.pool, resume: d.resume, job: d.intake ? {intake: d.intake} : {}}; }
     globalThis.__t = {Key, GC, VAULT, SYNC, Local, Store, vaultLoad, vaultSetup, vaultUnlock, vaultLock, vaultDerive, vaultSeal, vaultSalt, b64,
-      syncActive, syncMerge, syncFlush, syncOnSave, syncOnDel, syncSeal, syncOpen, SYNC_COPY, gcSetMe,
+      syncActive, syncMerge, syncFlush, syncOnSave, syncOnDel, syncSeal, syncOpen, SYNC_COPY, gcSetMe, syncConfirm, viewIntake, vaultDelete,
       work: () => SYNC.work, hist: () => HIST, vaultNote: () => VAULT_NOTE};`, ctx);
   ctx.el = el;
   return ctx;
@@ -336,4 +336,120 @@ test("a PUT that reports trimmed ids records them and shows the trimmed banner",
   await t.Store.save("s_new", se("s_new")); await t.syncFlush();
   assert.deepEqual(plain(docs(c).sync_trimmed).sort(), ["s_old1", "s_old2"]);
   assert.equal(c.banners.at(-1), "Your oldest 2 interviews were removed from your account to stay under 2 MB. They're still in this browser.");
+});
+
+// ---------- Task 7: the switch, confirms, wipes ----------
+const click = (c, act) => { const btn = c.el("btn-" + act); btn.dataset.act = act; for (const fn of c.listeners.click) fn({ target: { closest: () => btn } }); };
+const change = async (c, id, checked) => { for (const fn of c.listeners.change) await fn({ target: { id, checked } }); };
+const SWITCH_SMALL = "Your interviews, settings, question pool, resume and job, encrypted with your passphrase. Up to 2 MB. Deleted after 90 days without signing in.";
+const view = t => t.viewIntake().replace(/&#39;/g, "'");
+
+test("switch: hidden without features.history_sync; disabled while locked; on runs setup first when there is no vault", async () => {
+  const api = fakeApi({ syncOn: false }), c = loadUI(api), t = c.__t;
+  t.GC.me = { email: "A@example.com", features: { vault: true } };
+  assert.ok(!t.viewIntake().includes("Sync to my account"));
+  await signIn(c);   // features.history_sync true, no vault
+  let h = view(t);
+  assert.ok(h.includes("Sync to my account")); assert.ok(h.includes(SWITCH_SMALL));
+  assert.match(h, /<input id="c-sync" type="checkbox"(?! checked)/);
+  await change(c, "c-sync", true);
+  assert.equal(t.VAULT.step, "setup");
+  assert.equal(t.vaultNote(), "Set a passphrase first. It locks your saved keys and your synced history.");
+  assert.equal(api.hist().length, 0);
+  t.Local.put("s_here", se("s_here"));
+  await t.vaultSetup(PASS, PASS);
+  await t.work();
+  assert.equal(api.sync.A, true);
+  assert.equal(t.SYNC.on, true);
+  assert.ok(api.items.A.has("s_here"), "the merge ran and uploaded");
+  assert.match(view(t), /<input id="c-sync" type="checkbox" checked/);
+  // locked: disabled with a note
+  t.vaultLock();
+  h = view(t);
+  assert.match(h, /<input id="c-sync" type="checkbox" checked disabled/);
+  assert.ok(h.includes("Unlock your saved keys to change this."));
+});
+
+test("switch off deletes server copies and keeps local data; the note says so", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  t.Local.put("s_1", se("s_1"));
+  await ready(c, api);
+  assert.ok(api.items.A.size > 0);
+  api.down = true; await t.Store.save("s_2", se("s_2")); await t.syncFlush(); api.down = false;
+  assert.ok(view(t).includes("1 change not synced yet."));
+  await change(c, "c-sync", false);
+  assert.equal(api.sync.A, false); assert.equal(api.items.A.size, 0);
+  assert.equal(t.SYNC.on, false); assert.deepEqual(pendingIn(c), []);
+  assert.ok(docs(c).s_1 && docs(c).s_2, "local data stays");
+  assert.ok(view(t).includes("Sync is off. The copies on your account were deleted. This browser keeps its data."));
+  // a failed switch leaves it as it was
+  await change(c, "c-sync", true);
+  api.down = true;
+  await change(c, "c-sync", false);
+  assert.equal(t.SYNC.on, true);
+  assert.ok(view(t).includes("Couldn't reach GadgetCraft. The keys in this tab still work."));
+});
+
+test("confirm labels mention every synced device only while sync is on", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  assert.equal(t.syncConfirm("Click again to delete", "Click again to delete from every device synced to your account"), "Click again to delete");
+  click(c, "c-wipe");
+  assert.equal(c.lastConfirm, "Click again to erase everything");
+  await serverVault(c, api);
+  await ready(c, api);
+  assert.equal(t.syncConfirm("a", "b"), "b");
+  t.vaultLock();
+  assert.equal(t.syncConfirm("a", "b"), "b", "a delete made while locked still reaches every device");
+  t.vaultDelete = null;
+  const main = fs.readFileSync(new URL("../public/main.js", import.meta.url), "utf8");
+  assert.ok(main.includes('"Click again to delete from every device synced to your account"'));
+  assert.ok(main.includes('"Click again to delete all interviews from every device synced to your account"'));
+  assert.equal((main.match(/syncConfirm\(/g) || []).length, 2);
+  c.wipeAll = () => {};
+  vm.runInContext("wipeAll = () => {}", c);
+  click(c, "c-wipe");
+  assert.equal(c.lastConfirm, "Click again to erase this browser's data (your account copies stay)");
+  vm.runInContext("vaultDelete = async () => {}", c);
+  click(c, "c-vault-delete");
+  assert.equal(c.lastConfirm, "Click again to delete saved keys and synced history");
+});
+
+test("deleting saved keys turns sync off here too", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true; await t.Store.save("s_2", se("s_2")); await t.syncFlush(); api.down = false;
+  await t.vaultDelete();
+  assert.equal(t.SYNC.on, false); assert.deepEqual(pendingIn(c), []);
+});
+
+test("erase everything and Remember off drop the derived key, leave server data, and stop uploads", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  t.Local.put("s_1", se("s_1"));
+  await ready(c, api);
+  const before = api.items.A.size;
+  c.location = { reload() {} };
+  vm.runInContext("wipeAll()", c);
+  assert.equal(t.VAULT.key, null);
+  assert.equal(api.items.A.size, before);
+  // Remember off
+  const api2 = fakeApi(), c2 = loadUI(api2), t2 = c2.__t;
+  await serverVault(c2, api2);
+  await ready(c2, api2);
+  const n = api2.hist().length, ts = docs(c2).profile_ts;
+  await change(c2, "c-remember", true);
+  assert.equal(docs(c2).profile_ts, ts, "re-saving for Remember is not a profile change");
+  await change(c2, "c-remember", false);
+  assert.equal(t2.VAULT.key, null);
+  await t2.Store.save("s_9", se("s_9")); await t2.syncFlush();
+  assert.equal(api2.hist().length, n, "no uploads after the key is dropped");
+});
+
+test("privacy page mentions synced history", () => {
+  const html = fs.readFileSync(new URL("../public/privacy.html", import.meta.url), "utf8").replace(/\s+/g, " ");
+  assert.ok(html.includes("<strong>Synced history</strong> (optional): if you turn on sync, your interviews, settings, question pool, resume and job are stored on your GadgetCraft account, encrypted with your saved-keys passphrase so GadgetCraft can't read them. Up to 2 MB; the oldest interviews are removed first. It's deleted after 90 days without signing in, and you can delete it any time by turning sync off, deleting your saved keys, or on your GadgetCraft account page."));
+  assert.ok(html.includes("Last updated 2026-12-10"));
+  assert.ok(html.includes("(for credits, saved keys or synced history)"));
 });
