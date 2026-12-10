@@ -7,10 +7,13 @@ const Local = {
   remember() { try { return localStorage.getItem(this.FLAG) === "1"; } catch (e) { return false; } },
   put(id, obj) {
     const v = JSON.stringify(obj);
-    try { sessionStorage.setItem(this.P + id, v); } catch (e) { banner("This browser's storage is full, so the latest change was not kept."); }
-    if (this.remember()) try { localStorage.setItem(this.P + id, v); } catch (e) {}
+    try { sessionStorage.setItem(this.P + id, v); } catch (e) { banner("This browser's storage is full, so the latest change was not kept."); return false; }
+    if (this.remember()) try { localStorage.setItem(this.P + id, v); } catch (e) { return false; }
+    return true;
   },
   drop(id) { for (const st of [sessionStorage, localStorage]) try { st.removeItem(this.P + id); } catch (e) {} },
+  // The stored JSON for one doc (this tab's copy first), or null: lets a save tell whether anything changed.
+  raw(id) { try { const v = sessionStorage.getItem(this.P + id); return v !== null ? v : (this.remember() ? localStorage.getItem(this.P + id) : null); } catch (e) { return null; } },
   read(st, out) {
     try { for (let i = 0; i < st.length; i++) { const k = st.key(i); if (k && k.startsWith(this.P)) try { out[k.slice(this.P.length)] = JSON.parse(st.getItem(k)); } catch (e) {} } } catch (e) {}
   },
@@ -21,7 +24,8 @@ const Local = {
     if (on) { try { localStorage.setItem(this.FLAG, "1"); const tab = {}; this.read(sessionStorage, tab); for (const [id, v] of Object.entries(tab)) localStorage.setItem(this.P + id, JSON.stringify(v)); } catch (e) { banner("This browser would not let the app save on the device."); } }
     else this.keys(localStorage).forEach(k => localStorage.removeItem(k));   // switching it off wipes what it saved
   },
-  wipe() { for (const st of [sessionStorage, localStorage]) this.keys(st).forEach(k => st.removeItem(k)); }
+  // Keeps the sync pending list: a delete waiting to reach the account must still get there, or the interview comes back.
+  wipe() { for (const st of [sessionStorage, localStorage]) this.keys(st).filter(k => k !== "irack:sync:pending").forEach(k => st.removeItem(k)); }
 };
 
 /* ---------- the visitor's AI key: memory and this tab only, never sent to the Worker ---------- */
@@ -91,7 +95,7 @@ async function cloudSend(prompt, opts = {}) {
     if (acct) {
       e.account = true;
       // the sign-in or plan changed mid-interview: make the Your job card re-check /v1/me
-      if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") GC.step = "email"; }
+      if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") { GC.step = "email"; gcSeen(null); vaultForget(); } }
     }
     return e;
   };
@@ -226,7 +230,7 @@ async function saveSpeechKey() {
     const P = SPEECH[prov];
     const r = await fetch(speechBase(P) + "/models", {headers: P.auth(key), referrerPolicy: "no-referrer", credentials: "omit"});
     const scoped = !r.ok && P.scoped && P.scoped(await r.json().catch(() => ({})));
-    if (r.ok || scoped) { SpeechKey.set({provider: prov, key}); useSpeechKey(true);
+    if (r.ok || scoped) { SpeechKey.set({provider: prov, key}); useSpeechKey(true); vaultSave();
       msg = scoped ? "Key accepted. It is limited to some endpoints, so it will be fully checked on your first dictated answer." : "Speech key works."; }
     else msg = speechErr(r.status);
   } catch (e) { msg = "Couldn't reach " + SPEECH[prov].name + ". Try again."; }
@@ -317,7 +321,7 @@ async function gcConfirm() {
   try {
     const r = await gcFetch("/v1/auth/confirm", {email: GC.email, code: code.trim(), stay});
     const j = await r.json().catch(() => ({}));
-    if (r.ok && j.me) { GC.me = j.me; GC.step = "email"; GC.known = true; GC.unreachable = false; msg = j.me.tier ? "Signed in." : ""; }
+    if (r.ok && j.me) { gcSetMe(j.me); GC.step = "email"; GC.known = true; GC.unreachable = false; msg = j.me.tier ? "Signed in." : ""; }
     else msg = GC_ERRORS[j.error] || "Couldn't sign in. Try again.";
   } catch (e) { msg = "Couldn't reach GadgetCraft. Try again."; }
   GC.busy = false; render(); note().textContent = msg;
@@ -326,6 +330,7 @@ async function gcSignOut() {
   GC.busy = true; render();
   try { await gcFetch("/v1/auth/logout", {}); } catch (e) {}
   GC.me = null; GC.step = "email"; GC.busy = false;
+  gcSeen(null); vaultForget();   // the derived key goes with the sign-in, so another account never gets these keys
   const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
   render();
 }
@@ -333,6 +338,410 @@ async function useGadgetCraft() {
   if (!CFG.gcApi) return;
   await checkKey({provider: "gadgetcraft"}, "GadgetCraft is in use for this tab.");
 }
+
+/* ---------- saved keys: the AI and speech keys, encrypted in this tab with a passphrase (vault.js) and kept in the GadgetCraft account ---------- */
+const GC_SEEN = "irack:gc";   // sessionStorage: this tab was signed in, so a reload checks the sign-in (and the saved keys) again
+const VAULT = {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null, heldAi: null};   // who: the account email the vault belongs to; heldAi: a saved AI choice not applied (GadgetCraft without a plan)
+const VAULT_COPY = {
+  none: "Save your AI and speech keys to your GadgetCraft account, locked with a passphrase only you know. GadgetCraft can't read them. If you forget the passphrase they can't be recovered: delete them and paste your keys again.",
+  open: "Your keys are saved to your account. Changes to your keys are saved there too.",
+  wrong: "That passphrase doesn't open your saved keys.",
+  conflict: "Your saved keys were changed on another device, so this tab now uses those.",
+  unreachable: "Couldn't reach GadgetCraft. The keys in this tab still work.",
+  replaced: "Your saved keys were replaced on another device. Unlock them with that device's passphrase. The keys in this tab still work.",
+  deleted: "Your saved keys were deleted on another device. The keys in this tab still work.",
+  noPlan: "Your saved keys use GadgetCraft credits, but this account has no plan. Pick another provider under Your AI."};
+let VAULT_NOTE = "";
+// Vault work can finish late (600,000 PBKDF2 rounds, network): redraw only on the Your job tab, never mid-interview.
+const vaultRender = () => { if (view === "intake") render(); };
+const vaultOn = () => !!(CFG.gcApi && GC.me && GC.me !== GC_UNKNOWN && GC.me.features && GC.me.features.vault === true);
+const vaultFetch = (method, body) => fetch(CFG.gcApi + "/v1/vault", {method, credentials: "include", referrerPolicy: "no-referrer",
+  ...(body ? {headers: {"content-type": "application/json"}, body: JSON.stringify(body)} : {})});
+const gcWho = () => (GC.me && GC.me !== GC_UNKNOWN ? GC.me.email : null);
+const vaultContents = () => ({v: 1, ai: Key.get() || VAULT.heldAi, speech: SpeechKey.get()});
+function gcSeen(me) { try { if (me && me !== GC_UNKNOWN) sessionStorage.setItem(GC_SEEN, "1"); else if (me === null) sessionStorage.removeItem(GC_SEEN); } catch (e) {} }
+// Every place that learns who is signed in comes through here: a different account (or none) forgets the vault.
+function gcSetMe(me) {
+  GC.me = me; gcSeen(me); syncSetMe(me);
+  if (!me || (me !== GC_UNKNOWN && me.email !== VAULT.who)) vaultForget();
+  if (vaultOn()) { VAULT.who = me.email; if (!VAULT.key) vaultLoad(); }
+}
+// Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
+// may have signed in as someone else. True when the same account is still signed in (or GadgetCraft can't say).
+async function gcStill(who) {
+  const me = await gcMe();
+  if (me === GC_UNKNOWN || (me && me.email === who)) return true;
+  if (me) { gcSetMe(me); GC.known = true; } else vaultSignedOut();
+  vaultRender();
+  return false;
+}
+function vaultForget() { Object.assign(VAULT, {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null, heldAi: null}); VAULT_NOTE = ""; }
+function vaultSignedOut() { GC.me = null; GC.known = false; GC.step = "email"; gcSeen(null); vaultForget(); }
+// The keys from an unlocked vault go into use the way pasted keys do, without the test request (an unlock costs nothing).
+function vaultApply(obj) {
+  const ai = obj && obj.ai, sp = obj && obj.speech;
+  VAULT.heldAi = null;
+  if (ai && PROVIDERS[ai.provider]) {
+    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; }   // credits need a plan; kept in the vault
+    else { Key.set(ai); useKey(ai); }
+  }
+  if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
+}
+// Reads the account's vault: "locked" when there is one, "none" when not, "unknown" when GadgetCraft can't say.
+// A second call while a load for the same account runs gets that same load. While an unlock, setup or save is
+// under way (busy) nothing new is read: replacing VAULT.row then would make a correct unlock fail.
+let VAULT_LOADING = null;
+function vaultLoad() {
+  const who = gcWho();
+  if (VAULT_LOADING && VAULT_LOADING.who === who) return VAULT_LOADING.p;
+  if (!vaultOn() || VAULT.key || VAULT.busy) return Promise.resolve();
+  const p = vaultLoadNow(who).finally(() => { if (VAULT_LOADING && VAULT_LOADING.p === p) VAULT_LOADING = null; });
+  VAULT_LOADING = {who, p};
+  return p;
+}
+async function vaultLoadNow(who) {
+  let state = "unknown", row = null, status = 0;
+  VAULT.busy = true;
+  try {
+    const r = await vaultFetch("GET");
+    status = r.status;
+    if (r.status === 404) state = "none";
+    else if (r.ok) { row = await r.json(); state = row && row.blob && row.salt ? "locked" : "unknown"; }
+  } catch (e) {}
+  if (gcWho() !== who || VAULT.key) {   // signed out, another account, or unlocked meanwhile
+    if (VAULT.who === who) VAULT.busy = false;   // not forgotten (e.g. a needs_plan reply cleared GC.me only): don't leave the card stuck
+    return;
+  }
+  VAULT.busy = false;
+  if (status === 401) { vaultSignedOut(); vaultRender(); return; }
+  VAULT.state = state; VAULT.row = state === "locked" ? row : null;
+  if (state !== "none") VAULT.step = "";
+  if (VAULT_NOTE === VAULT_COPY.unreachable) VAULT_NOTE = "";
+  vaultRender();
+}
+async function vaultSetup(p1, p2) {
+  const err = vaultPassCheck(p1, p2);
+  if (err) { VAULT_NOTE = err; vaultRender(); return false; }
+  if (!vaultOn() || VAULT.busy) return false;
+  const who = gcWho();
+  VAULT.busy = true; VAULT_NOTE = ""; vaultRender();
+  try {
+    const salt = vaultSalt(), key = await vaultDerive(p1, salt);
+    const row = {blob: await vaultSeal(key, vaultContents()), salt: b64(salt), kdf: VAULT_KDF};
+    if (!(await gcStill(who))) return false;
+    const r = await vaultFetch("PUT", {...row, version: 1});
+    const j = await r.json().catch(() => ({}));
+    if (gcWho() !== who) return false;
+    if (r.ok) { Object.assign(VAULT, {key, row: {...row, version: j.version, updated_at: j.updated_at}, state: "open", step: ""}); if (SYNC.wantOn) { SYNC.wantOn = false; SYNC.work = SYNC.work.then(() => syncSwitch(true)).catch(() => {}); } else syncAfterUnlock(); return true; }
+    if (r.status === 401) vaultSignedOut();
+    else if (r.status === 409) { VAULT.busy = false; await vaultLoad(); }   // another device saved keys first: unlock those instead
+    else VAULT_NOTE = VAULT_COPY.unreachable;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
+  finally { VAULT.busy = false; vaultRender(); }
+  return false;
+}
+async function vaultUnlock(pass) {
+  const row = VAULT.row, who = gcWho();
+  if (!vaultOn() || VAULT.state !== "locked" || !row || VAULT.busy) return false;
+  VAULT.busy = true; VAULT_NOTE = ""; vaultRender();
+  try {
+    const key = await vaultDerive(String(pass || ""), unb64(row.salt));
+    const obj = await vaultOpen(key, row.blob);
+    if (gcWho() !== who || VAULT.row !== row) return false;
+    Object.assign(VAULT, {key, state: "open"});
+    vaultApply(obj);
+    syncAfterUnlock();
+    return true;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.wrong; return false; }
+  finally { VAULT.busy = false; vaultRender(); }
+}
+// Re-encrypts this tab's keys and saves them, while unlocked. A 409 never overwrites: see vaultAdopt.
+async function vaultSave() {
+  if (VAULT.state !== "open" || !VAULT.key || !vaultOn()) return;
+  if (VAULT.busy) { VAULT.again = true; return; }
+  const who = gcWho(), key = VAULT.key, row = VAULT.row;
+  VAULT.busy = true;
+  try {
+    const blob = await vaultSeal(key, vaultContents());
+    const r = await vaultFetch("PUT", {blob, salt: row.salt, kdf: row.kdf, version: row.version + 1});
+    const j = await r.json().catch(() => ({}));
+    if (gcWho() !== who || VAULT.key !== key) return;
+    if (r.ok) { VAULT.row = {...row, blob, version: j.version, updated_at: j.updated_at}; if (VAULT_NOTE === VAULT_COPY.unreachable) VAULT_NOTE = ""; }
+    else if (r.status === 401) vaultSignedOut();
+    else if (r.status === 409) await vaultAdopt(key, row.salt, who);
+    else VAULT_NOTE = VAULT_COPY.unreachable;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
+  finally {
+    VAULT.busy = false; vaultRender();
+    if (VAULT.again) { VAULT.again = false; vaultSave(); }
+  }
+}
+// Another device saved first. Same passphrase (same salt): use its keys. A new passphrase: lock on that vault,
+// keeping this tab's keys. Deleted there: back to setup. GadgetCraft unreachable: stay unlocked; the next save retries.
+async function vaultAdopt(key, salt, who) {
+  VAULT.again = false;
+  if (!(await gcStill(who))) return;
+  let r = null, row = null;
+  try { r = await vaultFetch("GET"); row = r.ok ? await r.json() : null; } catch (e) { r = null; }
+  if (gcWho() !== who || VAULT.key !== key) return;
+  if (r && r.status === 401) { vaultSignedOut(); return; }
+  if (!r || (!r.ok && r.status !== 404)) { VAULT_NOTE = VAULT_COPY.unreachable; return; }
+  if (r.status === 404) { Object.assign(VAULT, {key: null, row: null, state: "none", step: ""}); VAULT_NOTE = VAULT_COPY.deleted; return; }
+  if (row && row.salt === salt) {
+    try {
+      const obj = await vaultOpen(key, row.blob);
+      if (gcWho() !== who || VAULT.key !== key) return;
+      VAULT.row = row; VAULT_NOTE = VAULT_COPY.conflict; vaultApply(obj);
+      return;
+    } catch (e) {}
+    if (gcWho() !== who || VAULT.key !== key) return;
+  }
+  if (row && row.blob && row.salt) { Object.assign(VAULT, {key: null, row, state: "locked"}); VAULT_NOTE = VAULT_COPY.replaced; return; }
+  Object.assign(VAULT, {key: null, row: null, state: "unknown"}); VAULT_NOTE = "";
+  VAULT.busy = false;
+  await vaultLoad();
+}
+function vaultLock() { Object.assign(VAULT, {key: null, again: false, heldAi: null}); if (VAULT.row) VAULT.state = "locked"; VAULT_NOTE = ""; vaultRender(); }
+async function vaultDelete() {
+  if (!vaultOn() || VAULT.busy) return;
+  const who = gcWho();
+  VAULT.busy = true; VAULT_NOTE = ""; vaultRender();
+  try {
+    const r = await vaultFetch("DELETE");
+    if (gcWho() !== who) return;
+    if (r.ok) { vaultForget(); SYNC.on = false; syncSetPending([]); }   // the keys in this tab stay; GadgetCraft deleted synced history too
+    else if (r.status === 401) vaultSignedOut();
+    else VAULT_NOTE = VAULT_COPY.unreachable;
+  } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
+  finally { VAULT.busy = false; vaultRender(); }
+}
+function vaultCard() {
+  if (!vaultOn()) return "";
+  const busy = VAULT.busy ? "disabled" : "", del = `<button class="gc-btn btn danger" data-act="c-vault-delete" ${busy}>Delete saved keys</button>`;
+  let body;
+  if (VAULT.state === "unknown") body = `<p class="note">${esc(VAULT_COPY.unreachable)}</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-vault-retry" ${busy}>Try again</button></div>`;
+  else if (VAULT.state === "open") body = `<p>${esc(VAULT_COPY.open)}</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-vault-lock" ${busy}>Lock</button>${del}</div>`;
+  else if (VAULT.state === "locked") body = `<div class="field"><label for="c-vault-pass">Unlock saved keys</label>
+      <input id="c-vault-pass" class="gc-input" type="password" autocomplete="current-password" spellcheck="false"></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-unlock" ${busy}>Unlock</button>${del}</div>`;
+  else if (VAULT.step === "setup") body = `<p class="note">${esc(VAULT_COPY.none)}</p>
+    <div class="field"><label for="c-vault-p1">Passphrase<small>At least 10 characters.</small></label>
+      <input id="c-vault-p1" class="gc-input" type="password" autocomplete="new-password" spellcheck="false"></div>
+    <div class="field"><label for="c-vault-p2">Passphrase again</label>
+      <input id="c-vault-p2" class="gc-input" type="password" autocomplete="new-password" spellcheck="false"></div>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-setup" ${busy}>Save my keys to my account</button>
+      <button class="gc-btn btn" data-act="c-vault-cancel" ${busy}>Cancel</button></div>`;
+  else body = `<p class="note">${esc(VAULT_COPY.none)}</p>
+    <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-start" ${busy}>Save my keys to my account</button></div>`;
+  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(VAULT_NOTE)}</p>${syncCardHtml()}</section>`;
+}
+// Reads a passphrase field and empties it straight away.
+function takeField(id) { const f = $("#" + id); if (!f) return ""; const v = f.value; f.value = ""; return v; }
+
+/* ---------- synced history: every interview and one profile, encrypted with the saved-keys key (sync.js), kept in the GadgetCraft account ---------- */
+const SYNC_PENDING = "irack:sync:pending";   // sessionStorage: changes not on GadgetCraft yet, {who, list: [{op: "put"|"del", id}]}
+const SYNC_COPY = {
+  remoteOff: "Sync was switched off on another device. This browser keeps its data.",
+  vaultChanged: "Your saved keys changed on another device. Unlock again to keep syncing.",
+  tooBig: "An interview is too big to sync (over 512 KB). It stays in this browser.",
+  took: "This browser took the settings, question pool, resume and job from your account.",
+  setFirst: "Set a passphrase first. It locks your saved keys and your synced history.",
+  off: "Sync is off. The copies on your account were deleted. This browser keeps its data.",
+  noVault: "Set up saved keys first, then turn on sync."};
+// The list survives a reload (the vault is locked after every reload) and belongs to the account that made it.
+function syncReadPending() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(SYNC_PENDING));
+    const list = v && Array.isArray(v.list) ? v.list.filter(e => e && (e.op === "put" || e.op === "del") && syncIdOk(e.id)) : [];
+    return {who: v && typeof v.who === "string" ? v.who : null, list};
+  } catch (e) { return {who: null, list: []}; }
+}
+const SYNC_SAVED = syncReadPending();
+const SYNC = {on: false, who: null, pendingWho: SYNC_SAVED.who, flushing: null, again: false, pending: SYNC_SAVED.list, note: "", timer: null, work: Promise.resolve(), switching: false, wantOn: false};
+function syncSetPending(list) { SYNC.pending = list; try { sessionStorage.setItem(SYNC_PENDING, JSON.stringify({who: SYNC.pendingWho, list})); } catch (e) {} }
+function syncQueue(op, id) { syncSetPending(pendingAdd(SYNC.pending, op, id)); }
+const syncFeature = () => !!(vaultOn() && GC.me.features.history_sync === true);
+const syncActive = () => syncFeature() && SYNC.on && VAULT.state === "open" && !!VAULT.key;
+const syncWanted = () => syncFeature() && SYNC.on;   // the account syncs: changes are queued even while locked
+const syncFetch = (method, path, body) => fetch(CFG.gcApi + "/v1/history" + path, {method, credentials: "include", referrerPolicy: "no-referrer",
+  ...(body ? {headers: {"content-type": "application/json"}, body: JSON.stringify(body)} : {})});
+// Ids the account trimmed, never uploaded again. Kept per account ({who, ids}) and forgotten when sync goes off,
+// because the account forgets them too.
+const syncTrimmedIds = () => { const v = Local.all().sync_trimmed; return v && v.who === SYNC.who && Array.isArray(v.ids) ? v.ids : []; };
+function syncAddTrimmed(ids) {
+  const have = syncTrimmedIds(), add = ids.filter(id => !have.includes(id));
+  if (add.length) Local.put("sync_trimmed", {who: SYNC.who, ids: have.concat(add)});
+}
+// Sync went off (here, elsewhere, or for this account): nothing more to send, no timer, no trimmed list.
+function syncStopped() { syncSetPending([]); if (SYNC.timer) { clearTimeout(SYNC.timer); SYNC.timer = null; } Local.drop("sync_trimmed"); }
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// From gcSetMe: the account's one switch. Off (or another account, or signed out) drops what was waiting.
+function syncSetMe(me) {
+  if (me === GC_UNKNOWN) return;
+  const on = !!(me && me.history && me.history.sync_on), who = me ? me.email : null;
+  if (SYNC.on && !on && who === SYNC.who && SYNC.pending.length) SYNC.note = SYNC_COPY.remoteOff;
+  // Kept across a page load for the same account; dropped when sync is off or another account signs in.
+  if (!on || who !== SYNC.pendingWho) { SYNC.pendingWho = who; syncStopped(); }
+  SYNC.on = on; SYNC.who = who;
+}
+function syncRemoteOff() {
+  if (SYNC.on && !SYNC.switching) SYNC.note = SYNC_COPY.remoteOff;   // this browser's own switch-off says so itself
+  SYNC.on = false; syncStopped();
+}
+// After an unlock or setup: merge with the account, then send what's waiting. SYNC.work is the running job.
+function syncAfterUnlock() {
+  if (!syncActive()) return SYNC.work;
+  return (SYNC.work = SYNC.work.then(async () => { await syncMerge(); await syncFlush(); }).catch(() => {}));
+}
+async function syncMerge() {
+  if (!syncActive()) return;
+  const who = gcWho(), key = VAULT.key;
+  let j = null;
+  try {
+    const r = await syncFetch("GET", "");
+    if (r.status === 401) { vaultSignedOut(); vaultRender(); return; }
+    if (r.ok) j = await r.json();
+  } catch (e) {}
+  if (gcWho() !== who || VAULT.key !== key) return;
+  if (!j) { SYNC.note = VAULT_COPY.unreachable; vaultRender(); return; }
+  if (!j.sync_on) { syncRemoteOff(); vaultRender(); return; }
+  const items = [], bad = []; let profile = null;
+  for (const it of Array.isArray(j.items) ? j.items : []) {
+    if (!it || !syncIdOk(it.id)) continue;
+    try { const obj = await syncOpen(key, it.id, it.blob); if (it.id === "profile") profile = obj; else items.push({id: it.id, obj}); }
+    catch (e) { bad.push(it.id); }
+  }
+  if (gcWho() !== who || VAULT.key !== key) return;
+  const serverGone = (Array.isArray(j.gone) ? j.gone : []).filter(g => g && syncIdOk(g.id));
+  syncAddTrimmed(serverGone.filter(g => g.reason === "trimmed").map(g => g.id));
+  // Deletes made here that haven't reached the account yet count as deleted, so the merge never brings them back.
+  const localDeleted = SYNC.pending.filter(e => e.op === "del").map(e => ({id: e.id, reason: "deleted"}));
+  const gone = localDeleted.concat(serverGone.filter(g => !localDeleted.some(x => x.id === g.id)));
+  for (const id of syncTrimmedIds()) if (!gone.some(g => g.id === id)) gone.push({id, reason: "trimmed"});
+  const d = Local.all(), seen = d.sync_seen === who;
+  const local = Object.entries(d).filter(([k, v]) => k.startsWith("s_") && v && v.id === k).map(([, v]) => v);
+  const plan = planSyncMerge({local, items, bad, gone, profile, profileTs: Number(d.profile_ts) || 0, seen});
+  for (const id of plan.drops) Local.drop(id);
+  for (const [id, obj] of plan.saves) Local.put(id, obj);
+  if (plan.takeProfile) {
+    for (const [id, obj] of profileSaves(profile, {defaults: DEFAULTS, checkPack: v => PackCheck.checkJob(v, builtinIds())})) Local.put(id, obj);
+    Local.put("profile_ts", Number(profile.saved_at) || 0);
+  }
+  // A change queued while locked never goes over a server copy this browser can't read (counted in the banner instead).
+  if (bad.length) syncSetPending(SYNC.pending.filter(e => !(e.op === "put" && bad.includes(e.id))));
+  for (const id of plan.uploads) syncQueue("put", id);
+  if (plan.uploadProfile) syncQueue("put", "profile");
+  Local.put("sync_seen", who);
+  Store.loadCloud(); applyJob();
+  const s = plan.summary, bits = [];
+  if (s.added) bits.push("added " + plural(s.added, "interview", "interviews"));
+  if (s.replacedCopies) bits.push(`updated ${plural(s.replacedCopies, "interview", "interviews")} with more feedback`);
+  let t = "Synced with your account." + (bits.length ? " " + bits.join(", ").replace(/^./, c => c.toUpperCase()) + "." : "");
+  if (s.removed) t += ` Removed ${plural(s.removed, "interview", "interviews")} deleted on another device.`;
+  if (plan.takeProfile && !seen) t += " " + SYNC_COPY.took;
+  if (s.bad) t += ` ${plural(s.bad, "synced item", "synced items")} couldn't be read and ${s.bad === 1 ? "was" : "were"} skipped.`;
+  if (!Local.remember()) t += " Remember on this device is off, so it lasts only until you close this tab.";
+  banner(t);
+  vaultRender();
+}
+// Sends what's waiting, oldest first. An entry leaves the list only on success, or when the account says it never will succeed.
+// A call while a flush runs gets that flush, which goes round once more for anything queued meanwhile
+// (not after a failure: that waits for the next save, unlock or online event).
+function syncFlush() {
+  if (SYNC.flushing) { SYNC.again = true; return SYNC.flushing; }
+  if (!syncActive() || !SYNC.pending.length) return Promise.resolve();
+  SYNC.flushing = (async () => {
+    try { let stopped; do { SYNC.again = false; stopped = await syncFlushOnce(); } while (!stopped && SYNC.again && syncActive() && SYNC.pending.length); }
+    finally { SYNC.flushing = null; vaultRender(); }
+  })();
+  return SYNC.flushing;
+}
+async function syncFlushOnce() {
+  const who = gcWho(), key = VAULT.key;
+  while (SYNC.pending.length && syncActive() && VAULT.key === key && gcWho() === who) {
+    const e = SYNC.pending[0];
+    if (await syncSend(e, key) === "stop") return true;
+    syncSetPending(SYNC.pending.filter(x => x !== e));
+  }
+  return false;
+}
+// One request. "done" removes the entry; "stop" keeps it (and the rest) for the next try.
+async function syncSend(e, key) {
+  let body = null;
+  if (e.op === "put") {
+    if (syncTrimmedIds().includes(e.id)) return "done";
+    let obj;
+    if (e.id === "profile") obj = buildProfile(collectBackupState(), Number(Local.all().profile_ts) || Date.now(), DEFAULTS);
+    else { obj = Local.all()[e.id]; if (!obj) return "done"; }   // deleted here meanwhile: never sent empty
+    try { body = {blob: await syncSeal(key, e.id, obj), vault_tag: await syncTag(VAULT.row.salt)}; } catch (err) { return "stop"; }
+  }
+  let r, j;
+  try { r = await syncFetch(e.op === "put" ? "PUT" : "DELETE", "/" + encodeURIComponent(e.id), body); j = await r.json().catch(() => ({})); }
+  catch (err) { return "stop"; }
+  if (r.ok) {
+    if (Array.isArray(j.trimmed) && j.trimmed.length) {
+      syncAddTrimmed(j.trimmed);
+      banner(`Your oldest ${j.trimmed.length === 1 ? "interview was" : j.trimmed.length + " interviews were"} removed from your account to stay under 2 MB. ${j.trimmed.length === 1 ? "It's" : "They're"} still in this browser.`);
+    }
+    return "done";
+  }
+  if (r.status === 401) { vaultSignedOut(); return "stop"; }
+  if (r.status === 409 && j.error === "sync_off") { syncRemoteOff(); return "stop"; }
+  if (r.status === 409 && j.error === "vault_changed") { vaultLock(); VAULT_NOTE = SYNC_COPY.vaultChanged; return "stop"; }
+  if (r.status === 410) { if (j.reason === "trimmed") syncAddTrimmed([e.id]); return "done"; }
+  if (r.status === 413) { SYNC.note = SYNC_COPY.tooBig; return "done"; }
+  return "stop";
+}
+// The account's one switch. On needs the vault unlocked (and set up first if there is none), then merges.
+// Off deletes the copies on GadgetCraft and stops every browser; each keeps its own data.
+async function syncSwitch(on) {
+  if (!syncFeature() || SYNC.switching) return;
+  if (on && VAULT.state !== "open") {
+    if (VAULT.state === "none") { SYNC.wantOn = true; VAULT.step = "setup"; VAULT_NOTE = SYNC_COPY.setFirst; }
+    vaultRender(); return;
+  }
+  const who = gcWho();
+  SYNC.switching = true; SYNC.note = ""; vaultRender();
+  try {
+    const r = await syncFetch("PUT", "/sync", {on});
+    const j = await r.json().catch(() => ({}));
+    if (gcWho() !== who) return;
+    if (r.status === 401) { vaultSignedOut(); return; }
+    if (!r.ok) { SYNC.note = j.error === "no_vault" ? SYNC_COPY.noVault : VAULT_COPY.unreachable; return; }
+    SYNC.on = !!j.sync_on; SYNC.who = who;
+    if (!SYNC.on) { syncStopped(); SYNC.note = SYNC_COPY.off; }
+  } catch (e) { SYNC.note = VAULT_COPY.unreachable; return; }
+  finally { SYNC.switching = false; vaultRender(); }
+  if (SYNC.on && syncActive()) { await syncMerge(); await syncFlush(); }
+}
+// Confirm text for deletes (main.js): say so when the delete reaches every synced device.
+const syncConfirm = (base, synced) => syncWanted() ? synced : base;
+function syncCardHtml() {
+  if (!syncFeature()) return "";
+  const locked = VAULT.state === "locked", off = locked || VAULT.state === "unknown" || VAULT.busy || SYNC.switching;
+  const n = SYNC.pending.length;
+  return `<div class="field"><label for="c-sync">Sync to my account<small>Your interviews, settings, question pool, resume and job, encrypted with your passphrase. Up to 2 MB. Deleted after 90 days without signing in.</small></label>
+      <input id="c-sync" type="checkbox"${SYNC.on ? " checked" : ""}${off ? " disabled" : ""}></div>
+    ${locked ? '<p class="note">Unlock your saved keys to change this.</p>' : ""}${n ? `<p class="note">${plural(n, "change", "changes")} not synced yet.</p>` : ""}
+    <p class="note" id="c-sync-note">${esc(SYNC.note)}</p>`;
+}
+// From the cloud Store (core.js): a kept save, and a delete.
+function syncOnSave(id, changed = true) {
+  if (!changed) return;   // the same content saved again: not a change, so no new profile time and no upload
+  if (SYNC_PROFILE_DOCS.includes(id)) {
+    Local.put("profile_ts", Date.now());   // always: the profile's own clock, compared on the next merge
+    if (!syncWanted()) return;
+    clearTimeout(SYNC.timer);
+    const who = SYNC.who;
+    SYNC.timer = setTimeout(() => { SYNC.timer = null; if (!syncWanted() || SYNC.who !== who) return; syncQueue("put", "profile"); syncFlush(); }, 5000);
+  } else if (id !== "profile" && syncIdOk(id) && syncWanted()) { syncQueue("put", id); syncFlush(); }
+}
+function syncOnDel(id) {
+  if (id !== "profile" && syncIdOk(id) && syncWanted()) { syncQueue("del", id); syncFlush(); }
+}
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("online", () => syncFlush());
 
 function viewIntake() {
   const k = Key.get(), prov = cardProv(), P = PROVIDERS[prov], acct = !!P.account;
@@ -353,6 +762,7 @@ function viewIntake() {
     <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>`}
   </section>
   ${speechCard()}
+  ${vaultCard()}
   <section class="gc-card card"><h2>About you</h2>
     <div class="field"><label for="k-name">Your name<small>Interviewers greet you by it. Leave blank to skip.</small></label>
       <input id="k-name" class="gc-input" type="text" data-k="name" value="${esc(S.name || "")}" autocomplete="given-name"></div></section>
@@ -399,7 +809,7 @@ function afterIntake() {
     GC.checking = true;
     gcMe().then(me => {
       GC.checking = false;
-      if (me === GC_UNKNOWN) GC.unreachable = true; else { GC.me = me; GC.known = true; }
+      if (me === GC_UNKNOWN) GC.unreachable = true; else { gcSetMe(me); GC.known = true; }
       if (view === "intake") render();
     });
   }
@@ -667,7 +1077,7 @@ document.addEventListener("click", ev => {
   const el = ev.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
-  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); }
+  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); vaultSave(); }
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
@@ -675,11 +1085,18 @@ document.addEventListener("click", ev => {
   else if (a === "c-gc-use") useGadgetCraft();
   else if (a === "c-gc-out") gcSignOut();
   else if (a === "c-skey-save") saveSpeechKey();
-  else if (a === "c-skey-clear") { SpeechKey.clear(); useSpeechKey(false); render(); }
+  else if (a === "c-skey-clear") { SpeechKey.clear(); useSpeechKey(false); render(); vaultSave(); }
+  else if (a === "c-vault-start") { VAULT.step = "setup"; VAULT_NOTE = ""; render(); }
+  else if (a === "c-vault-cancel") { VAULT.step = ""; VAULT_NOTE = ""; SYNC.wantOn = false; render(); }
+  else if (a === "c-vault-setup") vaultSetup(takeField("c-vault-p1"), takeField("c-vault-p2"));
+  else if (a === "c-vault-unlock") vaultUnlock(takeField("c-vault-pass"));
+  else if (a === "c-vault-lock") vaultLock();
+  else if (a === "c-vault-delete") armConfirm(el, SYNC.on ? "Click again to delete saved keys and synced history" : "Click again to delete saved keys", vaultDelete);
+  else if (a === "c-vault-retry") { VAULT_NOTE = ""; vaultLoad(); }
   else if (a === "c-fetch") fetchInto(el.dataset.for);
   else if (a === "c-build") buildInterview();
   else if (a === "c-use") useDraft();
-  else if (a === "c-wipe") armConfirm(el, "Click again to erase everything", wipeAll);
+  else if (a === "c-wipe") armConfirm(el, vaultOn() ? "Click again to erase this browser's data (your account copies stay)" : "Click again to erase everything", wipeAll);
   else if (a === "f-tab") { readFind(); FIND.tab = el.dataset.v; FIND.msg = ""; FIND.results = []; render(); }
   else if (a === "f-search") runFind("search");
   else if (a === "f-company") runFind("company");
@@ -698,7 +1115,12 @@ document.addEventListener("change", async ev => {
   const t = ev.target;
   if (t.id === "c-sprov") { SPROV = t.value; render(); const k = SpeechKey.get(); if (k && k.provider !== SPROV) $("#c-skey-note").textContent = "Paste a key for " + SPEECH[SPROV].name + ", then press Use this speech key. Until then your " + SPEECH[k.provider].name + " key stays in use."; }
   else if (t.id === "c-prov") { INTAKE.provider = t.value; INTAKE.model = ""; INTAKE.quick = ""; saveIntakeSoon(); render(); if (t.value === "openrouter") loadModelList(); }
-  else if (t.id === "c-remember") { Local.setRemember(t.checked); if (t.checked) Object.entries({settings: S, pool: POOL, intake: INTAKE, resume: {text: RESUME}}).forEach(([k, v]) => Store.save(k, v)); }
+  else if (t.id === "c-remember") {
+    // Re-keeping the same data on the device is not a change, so it goes straight to Local (no sync, no profile clock).
+    if (!t.checked) vaultLock();   // like Erase everything: this browser stops syncing until the next unlock
+    Local.setRemember(t.checked); if (t.checked) Object.entries({settings: S, pool: POOL, intake: INTAKE, resume: {text: RESUME}}).forEach(([k, v]) => Local.put(k, v));
+  }
+  else if (t.id === "c-sync") await syncSwitch(t.checked);
   else if (t.id === "c-listing-file" || t.id === "c-resume-file") {
     const id = t.dataset.for, note = $(`#c-${id}-note`), f = t.files && t.files[0]; if (!f) return;
     note.textContent = "Reading " + f.name + "...";
@@ -718,7 +1140,7 @@ async function saveKey() {
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
   const prev = Key.get(); Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; }
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;
@@ -727,6 +1149,7 @@ async function loadModelList() {
   const dl = $("#c-models"); if (dl) dl.innerHTML = MODELS.map(id => `<option value="${esc(id)}">`).join("");
 }
 function wipeAll() {
+  vaultLock();   // this browser only: the account's saved keys and synced history stay
   Local.wipe(); Key.clear(); SpeechKey.clear();
   location.reload();
 }
@@ -743,10 +1166,15 @@ async function cloudBoot() {
   if (k && PROVIDERS[k.provider] && PROVIDERS[k.provider].account) {   // plan credits: only while signed in with a plan
     const me = await gcMe();
     if (me !== GC_UNKNOWN) {   // can't tell: keep the choice, but don't use it until the card can check again
-      GC.me = me; GC.known = !!CFG.gcApi;
+      gcSetMe(me); GC.known = !!CFG.gcApi;
       if (me && me.tier) useKey(k); else Key.clear();
     }
-  } else if (k && k.key) useKey(k);
+  } else {
+    if (k && k.key) useKey(k);
+    let seen = false; try { seen = sessionStorage.getItem(GC_SEEN) === "1"; } catch (e) {}
+    // In the background: a slow GadgetCraft never holds up the app.
+    if (CFG.gcApi && seen) gcMe().then(me => { if (me !== GC_UNKNOWN) { gcSetMe(me); GC.known = true; render(); } });
+  }
   const sk = SpeechKey.get(); if (sk && sk.provider) SPROV = sk.provider; useSpeechKey(!!(sk && sk.key));
   applyJob();
   view = SAMPLE && JOBS.length ? "setup" : "intake";

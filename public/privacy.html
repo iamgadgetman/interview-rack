@@ -17,16 +17,17 @@
 <main class="policy">
 <section class="gc-card card">
 <h1>Privacy</h1>
-<p class="note">For the hosted Interview Rack at interview.gadgetcraft.cloud, run by GadgetCraft. Last updated 2026-12-07. If you run your own copy from the source code, this page doesn't apply to it.</p>
+<p class="note">For the hosted Interview Rack at interview.gadgetcraft.cloud, run by GadgetCraft. Last updated 2026-12-10. If you run your own copy from the source code, this page doesn't apply to it.</p>
 
 <h2>The short version</h2>
-<p>Unless you sign in to use GadgetCraft credits, GadgetCraft stores nothing about you; if you do, it keeps only what the section on GadgetCraft credits below lists. Your resume, the job listing, your answers, the feedback and your API keys stay in your browser. The AI and speech companies you pick get what they need to do their part, under their own privacy policies.</p>
+<p>Unless you sign in to GadgetCraft (for credits, saved keys or synced history), GadgetCraft stores nothing about you; if you do, it keeps only what the section on GadgetCraft below lists. Your resume, the job listing, your answers and the feedback stay in your browser unless you turn on sync, and so do your API keys unless you save them to your account; either way they leave the browser only encrypted, so GadgetCraft can't read them. The AI and speech companies you pick get what they need to do their part, under their own privacy policies.</p>
 
 <h2>What stays in your browser</h2>
 <ul>
 <li><strong>Your interview data</strong>: resume, job listing, answers, feedback and history. It is kept in this tab and is gone when you close it.</li>
 <li><strong>Remember on this device</strong> is off by default. If you turn it on, that data is also saved in your browser's local storage on this device. Turning it off erases that copy, and "Wipe everything now" erases both.</li>
-<li><strong>Your API keys</strong> (AI key and optional speech key) are kept only for this tab, and are never saved on the device, even with Remember on.</li>
+<li><strong>Backup file</strong>: Export on the History tab saves a plain-text file on your device with the parts you tick (interviews, settings, question pool, resume, job). It never includes your keys, and it never reaches GadgetCraft. Import reads a file in your browser.</li>
+<li><strong>Your API keys</strong> (AI key and optional speech key) are kept only for this tab, and are never saved on the device, even with Remember on. If you save them to your GadgetCraft account (see below), they leave the browser only encrypted with your passphrase.</li>
 <li><strong>Files you upload</strong> (PDF, Word or text) are read in your browser. They are not uploaded.</li>
 </ul>
 
@@ -40,7 +41,7 @@
 <p>To limit abuse, the server counts fetches and searches per IP address for one minute at a time. Like any website, Cloudflare handles your IP address to deliver the site.</p>
 
 <h2>What goes to the providers you choose</h2>
-<p>Your browser talks to these companies directly. Your keys and this content never pass through GadgetCraft's server, unless you choose GadgetCraft credits as your AI provider (see below). Each company keeps API traffic under its own policy, and calls are billed to your account with them.</p>
+<p>Your browser talks to these companies directly. Your keys and this content never pass through GadgetCraft's server, unless you choose GadgetCraft credits as your AI provider, or save your keys to your account, where they are kept encrypted (see below). Each company keeps API traffic under its own policy, and calls are billed to your account with them.</p>
 <ul>
 <li><strong>Your AI provider</strong> (Anthropic, or OpenRouter, which passes requests on to the model's maker) receives the job listing, your resume, your answers and the interview questions, to build the interview and give feedback.</li>
 <li><strong>Your speech provider</strong>, if you add a speech key (Groq, OpenAI or ElevenLabs), receives recordings of your spoken answers to turn into text, and the interviewer's lines to read aloud.</li>
@@ -60,19 +61,21 @@
 </ul></li>
 <li><strong>Your interview text</strong> (the job listing, your resume, your answers and the questions) goes from your browser to GadgetCraft, which passes it to the AI provider (Anthropic) and doesn't store it.</li>
 <li>The <a href="https://gadgetcraft.cloud/privacy" rel="noopener">GadgetCraft privacy policy</a> covers your account.</li>
+<li><strong>Saved keys</strong> (optional, no plan needed): signed in, you can save your AI and speech keys to your GadgetCraft account. Your browser encrypts them with a passphrase only you know, and the passphrase never leaves your browser, so GadgetCraft can't read them. GadgetCraft stores the encrypted copy, its size and date. Delete it with Delete saved keys, on your account page, or by deleting your account.</li>
+<li><strong>Synced history</strong> (optional): if you turn on sync, your interviews, settings, question pool, resume and job are stored on your GadgetCraft account, encrypted with your saved-keys passphrase so GadgetCraft can't read them. Up to 2 MB; the oldest interviews are removed first. It's deleted after 90 days without signing in, and you can delete it any time by turning sync off, deleting your saved keys, or on your GadgetCraft account page.</li>
 <li><strong>Deleting it</strong>: delete your account at <a href="https://gadgetcraft.cloud/account" rel="noopener">gadgetcraft.cloud/account</a>; the GadgetCraft privacy policy covers the rest.</li>
 </ul>
 
 <h2>What we don't do</h2>
 <ul>
-<li>Unless you sign in to use GadgetCraft credits: no accounts, no sign-in, and no email collected.</li>
-<li>No analytics and no ads. No cookies are set by this app, apart from the GadgetCraft sign-in cookie if you sign in to use credits.</li>
+<li>Unless you sign in to GadgetCraft: no accounts, no sign-in, and no email collected.</li>
+<li>No analytics and no ads. No cookies are set by this app, apart from the GadgetCraft sign-in cookie if you sign in to GadgetCraft.</li>
 <li>No fonts or scripts loaded from Google or other third parties, apart from the Cloudflare bot check.</li>
 <li>We don't sell or share data. Without a GadgetCraft sign-in we don't have any; with one, we keep only what is listed above.</li>
 </ul>
 
 <h2>Deleting your data</h2>
-<p>Everything is in your browser, so you control it: close the tab, or use "Wipe everything now" on the Your job tab. To remove a key early, use Forget key or Forget speech key. Unless you signed in to use GadgetCraft credits, there is nothing on GadgetCraft's side to delete; if you did, delete your account at gadgetcraft.cloud/account.</p>
+<p>Everything is in your browser, so you control it: close the tab, or use "Wipe everything now" on the Your job tab. To remove a key early, use Forget key or Forget speech key. Unless you signed in to GadgetCraft, there is nothing on GadgetCraft's side to delete; if you did, delete your account at gadgetcraft.cloud/account. Saved keys can also be deleted on their own with Delete saved keys.</p>
 
 <h2>Contact</h2>
 <p>Questions: <a href="mailto:support@gadgetcraft.cloud">support@gadgetcraft.cloud</a>. The source code is public at <a href="https://github.com/iamgadgetman/interview-rack" rel="noopener">github.com/iamgadgetman/interview-rack</a>, so you can check all of this yourself.</p>

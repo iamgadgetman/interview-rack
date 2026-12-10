@@ -81,18 +81,24 @@ const Store = {
   lsGet(k) { try { return JSON.parse(localStorage.getItem("irack:" + k)); } catch (e) { return null; } },
   lsSet(k, v) { try { localStorage.setItem("irack:" + k, JSON.stringify(v)); } catch (e) {} },
   save(id, obj) {
-    if (CLOUD()) { Local.put(id, obj); return Promise.resolve(); }
+    if (CLOUD()) {   // resolves true when kept, false when not; a kept save is also synced when sync is on (cloud.js)
+      const changed = typeof Local.raw === "function" ? Local.raw(id) !== JSON.stringify(obj) : true;
+      const ok = Local.put(id, obj);
+      if (ok && typeof syncOnSave === "function") syncOnSave(id, changed);
+      return Promise.resolve(ok);
+    }
     if (id.startsWith("s_")) { const a = (this.lsGet("sessions") || []).filter(x => x.id !== id); a.push(obj); this.lsSet("sessions", a); }
     else this.lsSet(id, obj);
     const prev = this.chain[id] || Promise.resolve();
     const p = prev.then(async () => {
       const r = await fetch("/api/store/" + id, {method: "PUT", headers: {"content-type": "application/json"}, body: JSON.stringify(obj)});
       if (!r.ok) throw new Error(r.status);
-    }).catch(() => { this.ok = false; banner("Could not save to the server. A copy was kept in this browser."); });
+      return true;
+    }).catch(() => { this.ok = false; banner("Could not save to the server. A copy was kept in this browser."); return false; });
     this.chain[id] = p; return p;
   },
   async del(id) {
-    if (CLOUD()) return Local.drop(id);
+    if (CLOUD()) { Local.drop(id); if (typeof syncOnDel === "function") syncOnDel(id); return; }
     if (id.startsWith("s_")) this.lsSet("sessions", (this.lsGet("sessions") || []).filter(x => x.id !== id));
     try { await fetch("/api/store/" + id, {method: "DELETE"}); } catch (e) {}
   },
