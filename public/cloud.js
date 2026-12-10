@@ -567,8 +567,15 @@ const syncActive = () => syncFeature() && SYNC.on && VAULT.state === "open" && !
 const syncWanted = () => syncFeature() && SYNC.on;   // the account syncs: changes are queued even while locked
 const syncFetch = (method, path, body) => fetch(CFG.gcApi + "/v1/history" + path, {method, credentials: "include", referrerPolicy: "no-referrer",
   ...(body ? {headers: {"content-type": "application/json"}, body: JSON.stringify(body)} : {})});
-const syncTrimmedIds = () => { const v = Local.all().sync_trimmed; return Array.isArray(v) ? v : []; };
-function syncAddTrimmed(ids) { Local.put("sync_trimmed", [...new Set(syncTrimmedIds().concat(ids))]); }
+// Ids the account trimmed, never uploaded again. Kept per account ({who, ids}) and forgotten when sync goes off,
+// because the account forgets them too.
+const syncTrimmedIds = () => { const v = Local.all().sync_trimmed; return v && v.who === SYNC.who && Array.isArray(v.ids) ? v.ids : []; };
+function syncAddTrimmed(ids) {
+  const have = syncTrimmedIds(), add = ids.filter(id => !have.includes(id));
+  if (add.length) Local.put("sync_trimmed", {who: SYNC.who, ids: have.concat(add)});
+}
+// Sync went off (here, elsewhere, or for this account): nothing more to send, no timer, no trimmed list.
+function syncStopped() { syncSetPending([]); if (SYNC.timer) { clearTimeout(SYNC.timer); SYNC.timer = null; } Local.drop("sync_trimmed"); }
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // From gcSetMe: the account's one switch. Off (or another account, or signed out) drops what was waiting.
 function syncSetMe(me) {
@@ -576,10 +583,13 @@ function syncSetMe(me) {
   const on = !!(me && me.history && me.history.sync_on), who = me ? me.email : null;
   if (SYNC.on && !on && who === SYNC.who && SYNC.pending.length) SYNC.note = SYNC_COPY.remoteOff;
   // Kept across a page load for the same account; dropped when sync is off or another account signs in.
-  if (!on || who !== SYNC.pendingWho) { SYNC.pendingWho = who; syncSetPending([]); }
+  if (!on || who !== SYNC.pendingWho) { SYNC.pendingWho = who; syncStopped(); }
   SYNC.on = on; SYNC.who = who;
 }
-function syncRemoteOff() { SYNC.on = false; syncSetPending([]); SYNC.note = SYNC_COPY.remoteOff; }
+function syncRemoteOff() {
+  if (SYNC.on && !SYNC.switching) SYNC.note = SYNC_COPY.remoteOff;   // this browser's own switch-off says so itself
+  SYNC.on = false; syncStopped();
+}
 // After an unlock or setup: merge with the account, then send what's waiting. SYNC.work is the running job.
 function syncAfterUnlock() {
   if (!syncActive()) return SYNC.work;
@@ -619,6 +629,8 @@ async function syncMerge() {
     for (const [id, obj] of profileSaves(profile, {defaults: DEFAULTS, checkPack: v => PackCheck.checkJob(v, builtinIds())})) Local.put(id, obj);
     Local.put("profile_ts", Number(profile.saved_at) || 0);
   }
+  // A change queued while locked never goes over a server copy this browser can't read (counted in the banner instead).
+  if (bad.length) syncSetPending(SYNC.pending.filter(e => !(e.op === "put" && bad.includes(e.id))));
   for (const id of plan.uploads) syncQueue("put", id);
   if (plan.uploadProfile) syncQueue("put", "profile");
   Local.put("sync_seen", who);
@@ -699,7 +711,7 @@ async function syncSwitch(on) {
     if (r.status === 401) { vaultSignedOut(); return; }
     if (!r.ok) { SYNC.note = j.error === "no_vault" ? SYNC_COPY.noVault : VAULT_COPY.unreachable; return; }
     SYNC.on = !!j.sync_on; SYNC.who = who;
-    if (!SYNC.on) { syncSetPending([]); clearTimeout(SYNC.timer); SYNC.timer = null; SYNC.note = SYNC_COPY.off; }
+    if (!SYNC.on) { syncStopped(); SYNC.note = SYNC_COPY.off; }
   } catch (e) { SYNC.note = VAULT_COPY.unreachable; return; }
   finally { SYNC.switching = false; vaultRender(); }
   if (SYNC.on && syncActive()) { await syncMerge(); await syncFlush(); }
@@ -722,7 +734,8 @@ function syncOnSave(id, changed = true) {
     Local.put("profile_ts", Date.now());   // always: the profile's own clock, compared on the next merge
     if (!syncWanted()) return;
     clearTimeout(SYNC.timer);
-    SYNC.timer = setTimeout(() => { SYNC.timer = null; syncQueue("put", "profile"); syncFlush(); }, 5000);
+    const who = SYNC.who;
+    SYNC.timer = setTimeout(() => { SYNC.timer = null; if (!syncWanted() || SYNC.who !== who) return; syncQueue("put", "profile"); syncFlush(); }, 5000);
   } else if (id !== "profile" && syncIdOk(id) && syncWanted()) { syncQueue("put", id); syncFlush(); }
 }
 function syncOnDel(id) {

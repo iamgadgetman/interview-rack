@@ -321,7 +321,7 @@ test("409 vault_changed locks and keeps pending; 410 drops the entry; 413 drops 
   api.gone.A = new Map([["s_g", "trimmed"]]);
   await t.Store.save("s_g", se("s_g")); await t.syncFlush();
   assert.deepEqual(pendingIn(c), []);
-  assert.ok(docs(c).sync_trimmed.includes("s_g"));
+  assert.ok(docs(c).sync_trimmed.ids.includes("s_g"));
   const big = se("s_big"); big.groups[0].ex[0].a = "x".repeat(600000);
   await t.Store.save("s_big", big); await t.syncFlush();
   assert.deepEqual(pendingIn(c), []);
@@ -334,7 +334,7 @@ test("a PUT that reports trimmed ids records them and shows the trimmed banner",
   await ready(c, api);
   api.trimNext = ["s_old1", "s_old2"];
   await t.Store.save("s_new", se("s_new")); await t.syncFlush();
-  assert.deepEqual(plain(docs(c).sync_trimmed).sort(), ["s_old1", "s_old2"]);
+  assert.deepEqual(plain(docs(c).sync_trimmed.ids).sort(), ["s_old1", "s_old2"]);
   assert.equal(c.banners.at(-1), "Your oldest 2 interviews were removed from your account to stay under 2 MB. They're still in this browser.");
 });
 
@@ -534,4 +534,86 @@ test("review I2: a save that changes nothing doesn't move the profile clock or u
   assert.equal(docs(c).profile_ts, ts);
   assert.deepEqual(api.puts().slice(n).map(p => p.path), ["/v1/history/s_same"]);
   assert.equal(api.puts().length, before);
+});
+
+// ---------- deferred minors M3, M4, M5 ----------
+test("M3: a profile save just before sync goes off doesn't queue an upload later", async (tt) => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  tt.mock.timers.enable({ apis: ["setTimeout"] });
+  await t.Store.save("settings", { persona: "changed" });
+  await change(c, "c-sync", false);
+  tt.mock.timers.tick(6000); tt.mock.timers.reset();
+  assert.deepEqual(pendingIn(c), []);
+  assert.ok(!view(t).includes("not synced yet"));
+  // remote switch-off learned from /v1/me
+  const api2 = fakeApi(), c2 = loadUI(api2), t2 = c2.__t;
+  await serverVault(c2, api2);
+  await ready(c2, api2);
+  tt.mock.timers.enable({ apis: ["setTimeout"] });
+  await t2.Store.save("settings", { persona: "changed" });
+  api2.sync.A = false;
+  t2.gcSetMe(await (await c2.fetch("https://api.example/v1/me")).json());
+  tt.mock.timers.tick(6000); tt.mock.timers.reset();
+  assert.deepEqual(pendingIn(c2), []);
+});
+
+test("M3: switching sync off here never says it was switched off on another device", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true; await t.Store.save("s_1", se("s_1")); await t.syncFlush(); api.down = false;
+  // a flush is in flight when this browser's own switch-off lands first on the server
+  const real = c.fetch;
+  c.fetch = async (url, init = {}) => {
+    if (String(url).endsWith("/v1/history/s_1")) { api.sync.A = false; }
+    return real(url, init);
+  };
+  const flushing = t.syncFlush();
+  await change(c, "c-sync", false);
+  await flushing;
+  assert.equal(t.SYNC.note, "Sync is off. The copies on your account were deleted. This browser keeps its data.");
+});
+
+test("M4: a change queued while locked is not sent over a server copy this browser can't read", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  t.vaultLock();
+  await t.Store.save("s_x", se("s_x", 2));
+  assert.deepEqual(pendingIn(c), [{ op: "put", id: "s_x" }]);
+  const other = await t.vaultDerive("not the same pass", t.vaultSalt());
+  await serverItem(c, api, other, "s_x", se("s_x"));   // unreadable with this vault's key
+  const theirs = api.items.A.get("s_x").blob;
+  await t.vaultUnlock(PASS); await t.work();
+  assert.equal(api.items.A.get("s_x").blob, theirs, "the server copy is untouched");
+  assert.deepEqual(pendingIn(c), []);
+  assert.ok(docs(c).s_x, "the local copy stays");
+  assert.ok(c.banners.at(-1).includes("1 synced item couldn't be read and was skipped."));
+});
+
+test("M5: the trimmed list belongs to the account and is cleared when sync goes off", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  t.Local.put("s_t", se("s_t", 0, 5));
+  await ready(c, api);
+  assert.equal(docs(c).sync_trimmed, undefined, "nothing written when nothing was trimmed");
+  api.trimNext = ["s_t"];
+  await t.Store.save("s_new", se("s_new")); await t.syncFlush();
+  assert.deepEqual(plain(docs(c).sync_trimmed), { who: "A@example.com", ids: ["s_t"] });
+  // off, then on again: the account forgot, so s_t uploads again
+  await change(c, "c-sync", false);
+  assert.equal(docs(c).sync_trimmed, undefined);
+  await change(c, "c-sync", true);
+  assert.ok(api.items.A.has("s_t"));
+});
+
+test("M5: another account's trimmed list is ignored", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  t.Local.put("s_t", se("s_t"));
+  t.Local.put("sync_trimmed", { who: "B@example.com", ids: ["s_t"] });
+  await ready(c, api);
+  assert.ok(api.items.A.has("s_t"));
 });
