@@ -468,3 +468,29 @@ test("M-6: unlocking a vault that holds the GadgetCraft provider needs a plan", 
   assert.equal(t2.Key.get().provider, "gadgetcraft");
   assert.equal(t2.vaultNote(), "");
 });
+
+test("review: a needs_plan reply during a vault read doesn't leave the card stuck busy", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: AI, speech: null });
+  const me = { email: "A@example.com", tier: null, features: { vault: true } };
+  vm.runInContext("gcSetMe", c)(me);   // starts a vault read
+  const reading = t.vaultLoad();
+  t.GC.me = null;                      // an AI call answered needs_plan meanwhile (cloud.js clears GC.me only)
+  await reading;
+  vm.runInContext("gcSetMe", c)(me);   // the card re-checks: same account
+  await t.vaultLoad();
+  assert.equal(t.VAULT.busy, false);
+  assert.equal(t.VAULT.state, "locked");
+});
+
+test("review: a held-back GadgetCraft provider stays in the vault when another key is saved", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  await signIn(c);
+  assert.equal(await t.vaultUnlock(PASS), true);
+  t.SpeechKey.set({ provider: "groq", key: "k2" });
+  await t.vaultSave();
+  const opened = await vm.runInContext("vaultOpen", c)(t.VAULT.key, api.vaults.A.blob);
+  assert.deepEqual(plain(opened.ai), { provider: "gadgetcraft" });
+  assert.deepEqual(plain(opened.speech), { provider: "groq", key: "k2" });
+});

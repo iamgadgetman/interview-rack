@@ -338,7 +338,7 @@ async function useGadgetCraft() {
 
 /* ---------- saved keys: the AI and speech keys, encrypted in this tab with a passphrase (vault.js) and kept in the GadgetCraft account ---------- */
 const GC_SEEN = "irack:gc";   // sessionStorage: this tab was signed in, so a reload checks the sign-in (and the saved keys) again
-const VAULT = {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null};   // who: the account email the vault belongs to
+const VAULT = {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null, heldAi: null};   // who: the account email the vault belongs to; heldAi: a saved AI choice not applied (GadgetCraft without a plan)
 const VAULT_COPY = {
   none: "Save your AI and speech keys to your GadgetCraft account, locked with a passphrase only you know. GadgetCraft can't read them. If you forget the passphrase they can't be recovered: delete them and paste your keys again.",
   open: "Your keys are saved to your account. Changes to your keys are saved there too.",
@@ -355,7 +355,7 @@ const vaultOn = () => !!(CFG.gcApi && GC.me && GC.me !== GC_UNKNOWN && GC.me.fea
 const vaultFetch = (method, body) => fetch(CFG.gcApi + "/v1/vault", {method, credentials: "include", referrerPolicy: "no-referrer",
   ...(body ? {headers: {"content-type": "application/json"}, body: JSON.stringify(body)} : {})});
 const gcWho = () => (GC.me && GC.me !== GC_UNKNOWN ? GC.me.email : null);
-const vaultContents = () => ({v: 1, ai: Key.get(), speech: SpeechKey.get()});
+const vaultContents = () => ({v: 1, ai: Key.get() || VAULT.heldAi, speech: SpeechKey.get()});
 function gcSeen(me) { try { if (me && me !== GC_UNKNOWN) sessionStorage.setItem(GC_SEEN, "1"); else if (me === null) sessionStorage.removeItem(GC_SEEN); } catch (e) {} }
 // Every place that learns who is signed in comes through here: a different account (or none) forgets the vault.
 function gcSetMe(me) {
@@ -372,13 +372,14 @@ async function gcStill(who) {
   vaultRender();
   return false;
 }
-function vaultForget() { Object.assign(VAULT, {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null}); VAULT_NOTE = ""; }
+function vaultForget() { Object.assign(VAULT, {state: "none", row: null, key: null, step: "", busy: false, again: false, who: null, heldAi: null}); VAULT_NOTE = ""; }
 function vaultSignedOut() { GC.me = null; GC.known = false; GC.step = "email"; gcSeen(null); vaultForget(); }
 // The keys from an unlocked vault go into use the way pasted keys do, without the test request (an unlock costs nothing).
 function vaultApply(obj) {
   const ai = obj && obj.ai, sp = obj && obj.speech;
+  VAULT.heldAi = null;
   if (ai && PROVIDERS[ai.provider]) {
-    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) VAULT_NOTE = VAULT_COPY.noPlan;   // credits need a plan
+    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; }   // credits need a plan; kept in the vault
     else { Key.set(ai); useKey(ai); }
   }
   if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
@@ -404,7 +405,10 @@ async function vaultLoadNow(who) {
     if (r.status === 404) state = "none";
     else if (r.ok) { row = await r.json(); state = row && row.blob && row.salt ? "locked" : "unknown"; }
   } catch (e) {}
-  if (gcWho() !== who || VAULT.key) return;   // signed out, another account, or unlocked meanwhile
+  if (gcWho() !== who || VAULT.key) {   // signed out, another account, or unlocked meanwhile
+    if (VAULT.who === who) VAULT.busy = false;   // not forgotten (e.g. a needs_plan reply cleared GC.me only): don't leave the card stuck
+    return;
+  }
   VAULT.busy = false;
   if (status === 401) { vaultSignedOut(); vaultRender(); return; }
   VAULT.state = state; VAULT.row = state === "locked" ? row : null;
@@ -493,7 +497,7 @@ async function vaultAdopt(key, salt, who) {
   VAULT.busy = false;
   await vaultLoad();
 }
-function vaultLock() { Object.assign(VAULT, {key: null, again: false}); if (VAULT.row) VAULT.state = "locked"; VAULT_NOTE = ""; vaultRender(); }
+function vaultLock() { Object.assign(VAULT, {key: null, again: false, heldAi: null}); if (VAULT.row) VAULT.state = "locked"; VAULT_NOTE = ""; vaultRender(); }
 async function vaultDelete() {
   if (!vaultOn() || VAULT.busy) return;
   const who = gcWho();
