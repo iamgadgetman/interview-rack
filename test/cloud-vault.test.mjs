@@ -10,7 +10,7 @@ function memStore() {
     setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), clear: () => m.clear() };
 }
 
-// A stand-in for GadgetCraft's /v1/me and /v1/vault, following the jarvis-cloud contract.
+// A stand-in for GadgetCraft's /v1/me and /v1/vault, following its documented responses.
 // `api.who` is the account the cookie belongs to (null = signed out).
 function fakeApi() {
   const api = { who: "A", vaults: {}, seen: [], down: false };
