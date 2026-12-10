@@ -1,0 +1,339 @@
+// Cloud build: synced history engine (public/cloud.js + public/sync.js). Encrypted uploads, merge on unlock, pending retries.
+import test from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import vm from "node:vm";
+import { createHash } from "node:crypto";
+
+function memStore() {
+  const m = new Map();
+  return { get length() { return m.size; }, key: i => [...m.keys()][i] ?? null, getItem: k => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), clear: () => m.clear() };
+}
+const tagOf = salt => createHash("sha256").update(Buffer.from(salt, "base64")).digest("base64");
+
+// A stand-in for GadgetCraft's /v1/me, /v1/vault and /v1/history, following their documented responses.
+function fakeApi({ syncOn = true } = {}) {
+  const api = { who: "A", vaults: {}, sync: { A: syncOn }, items: {}, gone: {}, seen: [], down: false, fail: 0, trimNext: [] };
+  const res = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+  const items = w => (api.items[w] ||= new Map()), gone = w => (api.gone[w] ||= new Map());
+  api.fetch = async (url, init = {}) => {
+    if (api.down) throw new TypeError("network down");
+    const u = new URL(url), method = init.method || "GET", body = init.body ? JSON.parse(init.body) : null;
+    api.seen.push({ path: u.pathname, method, body, who: api.who, init });
+    if (u.pathname === "/v1/me") return api.who ? res(200, { email: api.who + "@example.com", tier: null, features: { vault: true, history_sync: true }, history: { sync_on: !!api.sync[api.who], used: 0, limit: 2097152 } }) : res(401, { error: "signed_out" });
+    if (!api.who) return res(401, { error: "signed_out" });
+    const w = api.who, row = api.vaults[w];
+    if (u.pathname === "/v1/vault") {
+      if (method === "GET") return row ? res(200, { ...row }) : res(404, { error: "no_vault" });
+      if (method === "DELETE") { delete api.vaults[w]; api.sync[w] = false; items(w).clear(); gone(w).clear(); return res(200, { status: "deleted" }); }
+      if (body.version === 1 ? row : (!row || body.version !== row.version + 1 || body.salt !== row.salt)) return res(409, { error: "version_conflict", version: row ? row.version : 0 });
+      api.vaults[w] = { blob: body.blob, salt: body.salt, kdf: body.kdf, version: body.version, updated_at: "t" + body.version };
+      return res(200, { version: body.version, updated_at: "t" + body.version });
+    }
+    if (!u.pathname.startsWith("/v1/history")) return res(404, {});
+    if (api.fail > 0) { api.fail--; return res(503, { error: "unavailable" }); }
+    if (u.pathname === "/v1/history") return res(200, { items: [...items(w)].map(([id, x]) => ({ id, ...x })), gone: [...gone(w)].map(([id, reason]) => ({ id, reason, at: "t" })), used: 0, limit: 2097152, sync_on: !!api.sync[w] });
+    if (u.pathname === "/v1/history/sync") {
+      if (body.on) { if (!row) return res(409, { error: "no_vault" }); api.sync[w] = true; } else { api.sync[w] = false; items(w).clear(); gone(w).clear(); }
+      return res(200, { sync_on: body.on });
+    }
+    const id = decodeURIComponent(u.pathname.slice("/v1/history/".length));
+    if (!api.sync[w]) return res(409, { error: "sync_off" });
+    if (method === "DELETE") { items(w).delete(id); gone(w).set(id, "deleted"); return res(200, { status: "deleted" }); }
+    if (!row || tagOf(row.salt) !== body.vault_tag) return res(409, { error: "vault_changed" });
+    if (gone(w).has(id)) return res(410, { error: "gone", reason: gone(w).get(id) });
+    if (body.blob.length > 524288) return res(413, { error: "too_large" });
+    items(w).set(id, { blob: body.blob, size: body.blob.length, updated_at: "now" });
+    const trimmed = api.trimNext.splice(0);
+    for (const t of trimmed) { items(w).delete(t); gone(w).set(t, "trimmed"); }
+    return res(200, { updated_at: "now", used: 0, limit: 2097152, trimmed });
+  };
+  api.hist = (filter = () => true) => api.seen.filter(s => s.path.startsWith("/v1/history") && filter(s));
+  api.puts = () => api.hist(s => s.method === "PUT" && s.path !== "/v1/history/sync");
+  return api;
+}
+
+function loadUI(api) {
+  const els = {}, el = id => (els[id] ||= { id, value: "", checked: false, textContent: "", hidden: false, dataset: {}, after() {}, scrollIntoView() {} });
+  const listeners = {}, winListeners = {};
+  const ctx = { listeners, winListeners, CLOUD: () => true, sessionStorage: memStore(), localStorage: memStore(), CFG: { gcApi: "https://api.example" }, JOBS: [], STT_SEND: null, TTS_FETCH: null,
+    sttServer: async () => "server", ttsServer: async () => "server", updateMic() {}, renderControls() {}, banners: [], banner(m) { ctx.banners.push(m); },
+    document: { addEventListener: (type, fn) => (listeners[type] ||= []).push(fn), querySelector: () => null, getElementById: () => null, createElement: () => el("x"), head: { appendChild() {} } },
+    window: { addEventListener: (type, fn) => (winListeners[type] ||= []).push(fn) }, $: s => el(s.replace(/^#/, "")),
+    esc: s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    opt: (vals, cur) => vals.map(([v, l]) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${l}</option>`).join(""),
+    errCopy: e => "copy:" + (e && e.code), AIC: () => "Claude", S: {}, RESUME: "", SAMPLE: null, view: "", Store: {},
+    DEFAULTS: { persona: "marcus", count: 10, name: "" }, PackCheck: { checkJob: v => v }, builtinIds: () => ({}),
+    armConfirm: (_el, _label, fn) => fn(), applyJob() {}, render() {}, makeSample: send => ({ send }), fetch: api.fetch,
+    setTimeout: (...a) => setTimeout(...a), clearTimeout: (...a) => clearTimeout(...a),
+    crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, btoa, atob, FormData, Blob, JSON, String, Object, Array, Number, Math, Map, Set, Date, Promise, console };
+  vm.createContext(ctx);
+  for (const f of ["backup.js", "vault.js", "sync.js", "cloud.js"]) vm.runInContext(fs.readFileSync(new URL("../public/" + f, import.meta.url), "utf8"), ctx);
+  // core.js's cloud-build Store and main.js's collectBackupState, as the page has them (core.js's hooks are tested in core-sync.test.mjs).
+  vm.runInContext(`var HIST = [];
+    Store.save = (id, obj) => { const ok = Local.put(id, obj); if (ok) syncOnSave(id); return Promise.resolve(ok); };
+    Store.del = async id => { Local.drop(id); syncOnDel(id); };
+    Store.loadCloud = () => { HIST = Object.entries(Local.all()).filter(([k]) => k.startsWith("s_")).map(([, v]) => v); };
+    function collectBackupState() { const d = Local.all(); return {interviews: HIST, settings: d.settings || {}, pool: d.pool, resume: d.resume, job: d.intake ? {intake: d.intake} : {}}; }
+    globalThis.__t = {Key, GC, VAULT, SYNC, Local, Store, vaultLoad, vaultSetup, vaultUnlock, vaultLock, vaultDerive, vaultSeal, vaultSalt, b64,
+      syncActive, syncMerge, syncFlush, syncOnSave, syncOnDel, syncSeal, syncOpen, SYNC_COPY, gcSetMe,
+      work: () => SYNC.work, hist: () => HIST, vaultNote: () => VAULT_NOTE};`, ctx);
+  ctx.el = el;
+  return ctx;
+}
+const plain = v => JSON.parse(JSON.stringify(v));
+const PASS = "correct horse 1";
+const se = (id, fb = 0, ts = 1) => ({ id, ts, groups: Array.from({ length: Math.max(fb, 1) }, (_, i) => ({ q: "q" + i, ex: [{ q: "q", a: "my answer " + id }], ...(i < fb ? { fb: { score: 3 } } : {}) })) });
+
+async function signIn(c) {
+  c.__t.GC.me = null;
+  c.__t.gcSetMe(await (await c.fetch("https://api.example/v1/me")).json());
+  await c.__t.vaultLoad();
+}
+// Stores `who`'s vault as another device would, and returns the derived key.
+async function serverVault(c, api, who = "A", pass = PASS) {
+  const salt = c.__t.vaultSalt(), key = await c.__t.vaultDerive(pass, salt);
+  api.vaults[who] = { blob: await c.__t.vaultSeal(key, { v: 1, ai: null, speech: null }), salt: c.__t.b64(salt), kdf: "pbkdf2-sha256:600000", version: 1, updated_at: "t" };
+  return key;
+}
+async function serverItem(c, api, key, id, obj, who = "A") {
+  const blob = await c.__t.syncSeal(key, id, obj);
+  (api.items[who] ||= new Map()).set(id, { blob, size: blob.length, updated_at: "t" });
+}
+// Signs in and unlocks with sync on; waits for the merge and flush.
+async function ready(c, api) {
+  await signIn(c);
+  assert.equal(await c.__t.vaultUnlock(PASS), true);
+  await c.__t.work();
+}
+const docs = c => c.__t.Local.all();
+const pendingIn = c => JSON.parse(c.sessionStorage.getItem("irack:sync:pending") || "[]");
+
+test("nothing new is sent while sync is off or the vault is locked", async () => {
+  const api = fakeApi({ syncOn: false }), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await signIn(c);
+  await t.vaultUnlock(PASS);
+  await t.Store.save("s_a", se("s_a"));
+  await t.Store.save("settings", { persona: "ava" });
+  await t.syncFlush();
+  assert.equal(api.hist().length, 0);
+  assert.equal(t.syncActive(), false);
+  // signed out entirely: no requests at all
+  const api2 = fakeApi(), c2 = loadUI(api2);
+  await c2.__t.Store.save("s_a", se("s_a"));
+  assert.equal(api2.seen.length, 0);
+});
+
+test("unlock with sync on downloads, merges, and uploads what the server lacks", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  const key = await serverVault(c, api);
+  await serverItem(c, api, key, "s_srv", se("s_srv", 1));
+  t.Local.put("s_mine", se("s_mine"));
+  await ready(c, api);
+  assert.ok(docs(c).s_srv, "downloaded");
+  assert.deepEqual(t.hist().map(x => x.id).sort(), ["s_mine", "s_srv"]);
+  assert.ok(api.items.A.has("s_mine"), "uploaded");
+  assert.deepEqual(plain(await t.syncOpen(key, "s_mine", api.items.A.get("s_mine").blob)), se("s_mine"));
+  assert.ok(api.items.A.has("profile"), "a browser with a profile and none on the server uploads it");
+  assert.deepEqual(pendingIn(c), []);
+  assert.match(c.banners.at(-1), /^Synced with your account\./);
+});
+
+test("a remote deleted record removes the local copy; trimmed keeps it and it is never uploaded", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  api.gone.A = new Map([["s_del", "deleted"], ["s_trim", "trimmed"]]);
+  t.Local.put("s_del", se("s_del")); t.Local.put("s_trim", se("s_trim"));
+  await ready(c, api);
+  assert.equal(docs(c).s_del, undefined);
+  assert.ok(docs(c).s_trim);
+  assert.equal(api.puts().filter(p => /s_(del|trim)/.test(p.path)).length, 0);
+  assert.ok(c.banners.at(-1).includes("Removed 1 interview deleted on another device."));
+  // a later save of the trimmed interview stays local too
+  await t.Store.save("s_trim", se("s_trim", 2));
+  await t.syncFlush();
+  assert.equal(api.puts().filter(p => p.path.endsWith("s_trim")).length, 0);
+});
+
+test("profile: a never-synced browser takes the server profile; afterwards latest save wins both ways", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  const key = await serverVault(c, api);
+  await serverItem(c, api, key, "profile", { v: 1, saved_at: 100, settings: { persona: "ava" }, resume: { text: "server resume" } });
+  t.Local.put("settings", { persona: "zed" }); t.Local.put("profile_ts", 999);
+  await ready(c, api);
+  assert.equal(docs(c).settings.persona, "ava");
+  assert.equal(docs(c).resume.text, "server resume");
+  assert.equal(docs(c).profile_ts, 100);
+  assert.equal(docs(c).sync_seen, "A@example.com");
+  assert.ok(c.banners.at(-1).includes("This browser took the settings, question pool, resume and job from your account."));
+  // newer on the server: taken
+  await serverItem(c, api, key, "profile", { v: 1, saved_at: 200, settings: { persona: "bo" } });
+  t.vaultLock(); await t.vaultUnlock(PASS); await t.work();
+  assert.equal(docs(c).settings.persona, "bo");
+  // newer here: uploaded
+  t.Local.put("settings", { persona: "cy" }); t.Local.put("profile_ts", 300);
+  await serverItem(c, api, key, "profile", { v: 1, saved_at: 250, settings: { persona: "old" } });
+  t.vaultLock(); await t.vaultUnlock(PASS); await t.work();
+  const up = plain(await t.syncOpen(key, "profile", api.items.A.get("profile").blob));
+  assert.equal(up.saved_at, 300); assert.equal(up.settings.persona, "cy");
+});
+
+test("saving an interview uploads it encrypted; the body has only blob and vault_tag, never a key or passphrase", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  t.Key.set({ provider: "anthropic", key: "test-not-a-key" });
+  const before = api.puts().length;
+  await t.Store.save("s_new", se("s_new"));
+  await t.syncFlush();
+  const p = api.puts().slice(before);
+  assert.equal(p.length, 1);
+  assert.equal(p[0].path, "/v1/history/s_new");
+  assert.deepEqual(Object.keys(p[0].body).sort(), ["blob", "vault_tag"]);
+  assert.equal(p[0].body.vault_tag, tagOf(api.vaults.A.salt));
+  assert.equal(p[0].init.credentials, "include"); assert.equal(p[0].init.referrerPolicy, "no-referrer");
+  const sent = JSON.stringify(api.hist().map(s => s.body));
+  assert.ok(!sent.includes("test-not-a-key") && !sent.includes("correct horse") && !sent.includes("my answer"));
+});
+
+test("profile uploads wait 5 seconds after the last change", async (tt) => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  tt.mock.timers.enable({ apis: ["setTimeout"] });
+  const before = api.puts().length;
+  await t.Store.save("settings", { persona: "ava" });
+  tt.mock.timers.tick(3000);
+  await t.Store.save("pool", { starred: ["q1"] });
+  tt.mock.timers.tick(4999);
+  await t.syncFlush();
+  assert.equal(api.puts().length, before, "not yet");
+  assert.ok(docs(c).profile_ts > 0);
+  tt.mock.timers.tick(1);
+  tt.mock.timers.reset();
+  await t.syncFlush();
+  const ups = api.puts().slice(before);
+  assert.deepEqual(ups.map(p => p.path), ["/v1/history/profile"]);
+});
+
+test("failed uploads stay pending and retry on the next save, on unlock and on online; the card counts them", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true;
+  await t.Store.save("s_1", se("s_1"));
+  await t.syncFlush();
+  assert.deepEqual(pendingIn(c), [{ op: "put", id: "s_1" }]);
+  assert.equal(t.SYNC.pending.length, 1);
+  api.down = false; api.fail = 1;
+  await t.Store.save("s_2", se("s_2"));   // next save: 503 on the first try, both stay
+  await t.syncFlush();
+  assert.equal(pendingIn(c).length, 2);
+  for (const fn of c.winListeners.online) fn();   // back online
+  await t.syncFlush();
+  assert.deepEqual(pendingIn(c), []);
+  assert.ok(api.items.A.has("s_1") && api.items.A.has("s_2"));
+  // and on unlock
+  api.down = true; await t.Store.save("s_3", se("s_3")); await t.syncFlush();
+  api.down = false; t.vaultLock(); await t.vaultUnlock(PASS); await t.work();
+  assert.ok(api.items.A.has("s_3")); assert.deepEqual(pendingIn(c), []);
+});
+
+test("another device switching sync off stops uploads and empties pending, whether learned from a 409, the unlock GET, or /v1/me", async () => {
+  // 409 sync_off on an upload
+  let api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true; await t.Store.save("s_1", se("s_1")); await t.syncFlush(); api.down = false;
+  api.sync.A = false;
+  await t.Store.save("s_2", se("s_2")); await t.syncFlush();
+  assert.equal(t.SYNC.on, false); assert.deepEqual(pendingIn(c), []);
+  assert.equal(t.SYNC.note, t.SYNC_COPY.remoteOff);
+  const n = api.hist().length;
+  await t.Store.save("s_3", se("s_3")); await t.syncFlush();
+  assert.equal(api.hist().length, n, "nothing more is sent");
+  // the unlock GET says sync is off
+  api = fakeApi(); c = loadUI(api); t = c.__t;
+  await serverVault(c, api);
+  await signIn(c);
+  api.sync.A = false;
+  await t.vaultUnlock(PASS); await t.work();
+  assert.equal(t.SYNC.on, false); assert.equal(t.SYNC.note, t.SYNC_COPY.remoteOff);
+  // /v1/me says so
+  api = fakeApi(); c = loadUI(api); t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true; await t.Store.save("s_1", se("s_1")); await t.syncFlush(); api.down = false;
+  api.sync.A = false;
+  t.gcSetMe(await (await c.fetch("https://api.example/v1/me")).json());
+  assert.equal(t.SYNC.on, false); assert.deepEqual(pendingIn(c), []);
+});
+
+test("lock, then unlock: pending changes wait and then flush", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  t.vaultLock();
+  const n = api.hist().length;
+  await t.Store.save("s_9", se("s_9"));
+  await t.syncFlush();
+  assert.equal(api.hist().length, n, "no request while locked");
+  assert.deepEqual(pendingIn(c), [{ op: "put", id: "s_9" }]);
+  await t.vaultUnlock(PASS); await t.work();
+  assert.ok(api.items.A.has("s_9")); assert.deepEqual(pendingIn(c), []);
+});
+
+test("deleting an interview while its upload is pending sends a delete, not the upload", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.down = true;
+  await t.Store.save("s_x", se("s_x")); await t.syncFlush();
+  await t.Store.del("s_x"); await t.syncFlush();
+  assert.deepEqual(pendingIn(c), [{ op: "del", id: "s_x" }]);
+  api.down = false;
+  const n = api.hist().length;
+  await t.syncFlush();
+  assert.deepEqual(api.hist().slice(n).map(s => s.method + " " + s.path), ["DELETE /v1/history/s_x"]);
+  assert.equal(api.gone.A.get("s_x"), "deleted");
+  // a put whose local doc is gone is dropped, never sent empty
+  t.SYNC.pending = [{ op: "put", id: "s_none" }];
+  const m = api.hist().length;
+  await t.syncFlush();
+  assert.equal(api.hist().length, m); assert.deepEqual(t.SYNC.pending, []);
+});
+
+test("409 vault_changed locks and keeps pending; 410 drops the entry; 413 drops it with the too-big note", async () => {
+  let api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  await serverVault(c, api, "A", "another pass 9");   // replaced on another device: new salt
+  await t.Store.save("s_1", se("s_1")); await t.syncFlush();
+  assert.equal(t.VAULT.key, null); assert.equal(t.VAULT.state, "locked");
+  assert.equal(t.vaultNote(), t.SYNC_COPY.vaultChanged);
+  assert.deepEqual(pendingIn(c), [{ op: "put", id: "s_1" }]);
+
+  api = fakeApi(); c = loadUI(api); t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.gone.A = new Map([["s_g", "trimmed"]]);
+  await t.Store.save("s_g", se("s_g")); await t.syncFlush();
+  assert.deepEqual(pendingIn(c), []);
+  assert.ok(docs(c).sync_trimmed.includes("s_g"));
+  const big = se("s_big"); big.groups[0].ex[0].a = "x".repeat(600000);
+  await t.Store.save("s_big", big); await t.syncFlush();
+  assert.deepEqual(pendingIn(c), []);
+  assert.equal(t.SYNC.note, t.SYNC_COPY.tooBig);
+});
+
+test("a PUT that reports trimmed ids records them and shows the trimmed banner", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api);
+  await ready(c, api);
+  api.trimNext = ["s_old1", "s_old2"];
+  await t.Store.save("s_new", se("s_new")); await t.syncFlush();
+  assert.deepEqual(plain(docs(c).sync_trimmed).sort(), ["s_old1", "s_old2"]);
+  assert.equal(c.banners.at(-1), "Your oldest 2 interviews were removed from your account to stay under 2 MB. They're still in this browser.");
+});
