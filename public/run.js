@@ -7,6 +7,9 @@ const errCopy = e => {
   return c === "rate_limited" ? `${AIC()} is rate limited right now. Wait a minute, then retry.`
     : c === "bad_key" ? "Your AI key was rejected. Check it on the Your job tab and enter it again."
     : c === "cors_blocked" ? "Your Anthropic organization does not allow calls from a browser (zero-retention and customer-key organizations block them). Use a key from another organization, or OpenRouter."
+    : c === "signed_out" ? "You're signed out of GadgetCraft. Sign in again on the Your job tab."
+    : c === "needs_plan" ? "GadgetCraft credits need a plan. Upgrade at gadgetcraft.cloud/account, or use your own AI key."
+    : c === "no_credits" && e.account ? "This month's GadgetCraft credits are used up. Upgrade at gadgetcraft.cloud/account, or use your own AI key until they reset."
     : c === "no_credits" ? "Your AI account is out of credit or hit its spend limit. Add credit with your provider, then retry."
     : c === "no_key" ? "Add your AI key on the Your job tab first."
     : c === "sampling_disabled" ? "The server's AI provider is not set up or rejected the key. Check the LLM_ settings."

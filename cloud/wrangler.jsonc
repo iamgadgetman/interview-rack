@@ -18,7 +18,10 @@
   "vars": {
     // The deployed site's Turnstile sitekey (public). Self-hosters: replace it with your own.
     // .dev.vars swaps in Cloudflare's always-pass test sitekey for wrangler dev.
-    "TURNSTILE_SITE_KEY": "0x4AAAAAAGdsU9pbc5oQ9Sqn"
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGdsU9pbc5oQ9Sqn",
+    // Self-hosters on another origin: remove GC_API. GadgetCraft's API only accepts requests from interview.gadgetcraft.cloud.
+    // GadgetCraft plan credits: the AI calls go here with the visitor's sign-in cookie. Empty or unset turns the provider off.
+    "GC_API": "https://api.gadgetcraft.cloud"
     // Secrets (wrangler secret put): TURNSTILE_SECRET_KEY, and optionally USAJOBS_API_KEY + USAJOBS_EMAIL.
   },
   // Per-IP limits. Limits are per Cloudflare location and approximate. namespace_id must be unique in the account.

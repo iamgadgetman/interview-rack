@@ -11,6 +11,7 @@ const fail = (status, code, message) => json({ error: { code, message: message |
 function csp(env) {
   const ai = ["https://api.anthropic.com", "https://openrouter.ai", "https://api.groq.com", "https://api.openai.com", "https://api.elevenlabs.io"];   // AI and speech providers
   if (env.ANTHROPIC_BASE) ai.push(new URL(env.ANTHROPIC_BASE).origin);   // local testing against a stand-in API only
+  if (env.GC_API) ai.push(new URL(env.GC_API).origin);   // GadgetCraft plan credits
   if (env.STT_BASE) ai.push(new URL(env.STT_BASE).origin);
   return [
     "default-src 'self'",
@@ -125,7 +126,7 @@ export default {
     let res;
     try {
       if (p === "/api/config") res = json({ mode: "cloud", ai: false, aiName: "the AI", stt: false, tts: false, ttsVoices: [],
-        turnstileSiteKey: env.TURNSTILE_SITE_KEY || "", usajobs: usajobsOn(env), anthropicBase: env.ANTHROPIC_BASE || undefined, sttBase: env.STT_BASE || undefined });
+        turnstileSiteKey: env.TURNSTILE_SITE_KEY || "", usajobs: usajobsOn(env), gcApi: env.GC_API || "", anthropicBase: env.ANTHROPIC_BASE || undefined, sttBase: env.STT_BASE || undefined });
       else if (p === "/api/jobs") res = json({ jobs: [] });
       else if (p === "/api/fetch-text" && req.method === "POST") res = await fetchText(req, env);
       else if (p === "/api/company-jobs" && req.method === "GET") res = await companyJobs(req, env, url);

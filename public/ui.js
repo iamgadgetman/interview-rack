@@ -12,7 +12,8 @@ function buildQueue() {
   return a.slice(0, Math.max(1, +S.count));
 }
 const pips = d => `<span class="pips" title="${["", "Easy", "Medium", "Hard"][d]}">${[1, 2, 3].map(i => `<i class="${i <= d ? "on" : ""}"></i>`).join("")}</span>`;
-const leds = n => `<span class="leds s${n}" title="${n} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`;
+const leds = v => { const n = Math.max(0, Math.min(5, Math.round(+v) || 0));   // a number 0-5, whatever a saved or imported score holds
+  return `<span class="leds s${n}" title="${n} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`; };
 
 /* ---------- nav + dispatcher ---------- */
 function renderNav() {
@@ -53,8 +54,8 @@ function ctlLiveHTML() {
     <select class="gc-input" id="k-fu" data-k="followups" data-t="num">${opt([[0, "Off"], [1, "Up to 1"], [2, "Up to 2"]], S.followups)}</select></div>
   <div class="field"><label for="k-speak">Interviewer speaks aloud</label><input id="k-speak" type="checkbox" data-k="speak" ${S.speak ? "checked" : ""}></div>
   ${voiceFields(voices)}
-  <div class="field"><label for="k-rate">Speaking speed</label><span class="row"><input id="k-rate" type="range" min="0.7" max="1.4" step="0.05" value="${S.rate}" data-k="rate" data-t="num"><span class="out" data-out="rate">${fmtOut("rate", S.rate)}</span></span></div>
-  <div class="field"><label for="k-vol">Volume</label><span class="row"><input id="k-vol" type="range" min="0" max="1" step="0.05" value="${S.volume}" data-k="volume" data-t="num"><span class="out" data-out="volume">${fmtOut("volume", S.volume)}</span></span></div>
+  <div class="field"><label for="k-rate">Speaking speed</label><span class="row"><input id="k-rate" type="range" min="0.7" max="1.4" step="0.05" value="${esc(S.rate)}" data-k="rate" data-t="num"><span class="out" data-out="rate">${fmtOut("rate", S.rate)}</span></span></div>
+  <div class="field"><label for="k-vol">Volume</label><span class="row"><input id="k-vol" type="range" min="0" max="1" step="0.05" value="${esc(S.volume)}" data-k="volume" data-t="num"><span class="out" data-out="volume">${fmtOut("volume", S.volume)}</span></span></div>
   <div class="field"><label for="k-al">Start the mic after each question</label><input id="k-al" type="checkbox" data-k="autoListen" ${S.autoListen ? "checked" : ""}></div>
   ${CFG.stt ? (CLOUD()
     ? `<div class="field"><label for="k-stt">Speech recognition<small>Speech key sends your recorded answer to your speech provider and works in any browser. Billed to your account.</small></label>
@@ -158,7 +159,7 @@ function viewSetup() {
       <div id="scenbox">${scenBox()}</div>
     </section>`}
     <section class="gc-card card"><h2>Session</h2>
-      <div class="field"><label for="k-count">Questions</label><span class="row"><input id="k-count" type="range" min="1" max="${Math.max(1, Math.min(30, n))}" step="1" value="${S.count}" data-k="count" data-t="num"><span class="out" data-out="count">${S.count}</span></span></div>
+      <div class="field"><label for="k-count">Questions</label><span class="row"><input id="k-count" type="range" min="1" max="${Math.max(1, Math.min(30, n))}" step="1" value="${esc(S.count)}" data-k="count" data-t="num"><span class="out" data-out="count">${esc(S.count)}</span></span></div>
       <div class="field"><label>Order</label><span class="seg"><button data-act="order" data-v="random" aria-pressed="${S.order === "random"}">Shuffle</button><button data-act="order" data-v="seq" aria-pressed="${S.order === "seq"}">By section</button></span></div>
       <div class="field"><label for="k-diff">Difficulty</label><select class="gc-input" id="k-diff" data-k="diff" data-t="num">${opt([[0, "All levels"], [1, "Easy"], [2, "Medium"], [3, "Hard"]], S.diff)}</select></div>
       <div class="field"><label for="k-star">Starred questions first</label><input id="k-star" type="checkbox" data-k="starredFirst" ${S.starredFirst ? "checked" : ""}></div>
@@ -230,11 +231,11 @@ function poolList(term) {
     const qs = allQ().filter(q => q.s === s.id && (!t || (q.q + " " + q.k).toLowerCase().includes(t)));
     if (!qs.length && t) return "";
     return `<section class="gc-card card"><h2>${esc(s.name)} <small>${qs.length} shown</small></h2>
-      ${qs.map(q => `<div class="prow"><input type="checkbox" data-act="pool-inc" data-id="${q.id}" aria-label="Include in interviews" ${POOL.excluded.includes(q.id) ? "" : "checked"}>
-        <button class="star ${POOL.starred.includes(q.id) ? "on" : ""}" data-act="pool-star" data-id="${q.id}" aria-label="Star question">&#9733;</button>
+      ${qs.map(q => `<div class="prow"><input type="checkbox" data-act="pool-inc" data-id="${esc(q.id)}" aria-label="Include in interviews" ${POOL.excluded.includes(q.id) ? "" : "checked"}>
+        <button class="star ${POOL.starred.includes(q.id) ? "on" : ""}" data-act="pool-star" data-id="${esc(q.id)}" aria-label="Star question">&#9733;</button>
         <div><div>${esc(q.q)} ${pips(q.d)} ${q.custom ? '<span class="tag">custom</span>' : ""}</div>
           <details><summary class="muted" style="font-size:13px;cursor:pointer">What a strong answer covers</summary><div class="k">${esc(q.k || "No notes yet.")}</div></details></div>
-        ${q.custom ? `<button class="gc-btn gc-btn--ghost btn danger" data-act="pool-del" data-id="${q.id}">Remove</button>` : "<span></span>"}</div>`).join("")}
+        ${q.custom ? `<button class="gc-btn gc-btn--ghost btn danger" data-act="pool-del" data-id="${esc(q.id)}">Remove</button>` : "<span></span>"}</div>`).join("")}
       <div class="row" style="margin-top:8px"><button class="gc-btn btn" data-act="gen-more" data-id="${s.id}">Ask ${esc(AI())} for 5 more</button><span class="note" id="gen-${s.id}"></span></div></section>`;
   }).join("");
 }
@@ -255,8 +256,31 @@ function trendSVG() {
     <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2"/>${dots}
     <text x="${L}" y="${H - 6}">${dl(pts[0].ts)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${dl(pts[pts.length - 1].ts)}</text></svg>`;
 }
+/* Backup card: export, import (with a preview first) and delete all history. Logic in backup.js, wiring in main.js. */
+let BK_PENDING = null;   // a checked backup file waiting for the visitor to confirm the import
+const BK_LABEL = {interviews: "Interviews", settings: "Settings", pool: "Question pool", resume: "Resume", job: "Job"};
+function backupCard() {
+  const day = ts => new Date(ts).toLocaleDateString(undefined, {dateStyle: "medium"});
+  const tabOnly = CLOUD() && !Local.remember();
+  if (BK_PENDING) {
+    const f = BK_PENDING, parts = BACKUP_PARTS.filter(p => f.parts[p] !== undefined);
+    const iv = Array.isArray(f.parts.interviews) ? f.parts.interviews.filter(x => x && typeof x.ts === "number") : [];
+    let lo = Infinity, hi = -Infinity; for (const x of iv) { if (x.ts < lo) lo = x.ts; if (x.ts > hi) hi = x.ts; }   // a loop, not a spread: a huge file would overflow the stack
+    const range = iv.length ? ` (${day(lo)} to ${day(hi)})` : "";
+    const when = Date.parse(f.exported);
+    return `<section class="gc-card card"><h2>Import backup <small>${isNaN(when) ? "" : "exported " + esc(new Date(when).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"}))}${f.build === "self" ? " from a self-hosted copy" : ""}</small></h2>
+      ${parts.length ? parts.map(p => `<div class="field"><label for="bk-in-${p}">${BK_LABEL[p]}<small>${p === "interviews" ? `${iv.length} in the file${range}. Added to yours; nothing is deleted.` : "Replaces what you have now."}</small></label><input id="bk-in-${p}" type="checkbox" data-bkin="${p}" checked></div>`).join("")
+        : '<p class="muted">This file has nothing this version can import.</p>'}
+      <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="bk-apply" ${parts.length ? "" : "disabled"}>Import</button><button class="gc-btn btn" data-act="bk-cancel">Cancel</button></div>${tabOnly ? `<p class="note">Remember on this device is off, so anything you import lasts only until you close this tab.</p>` : ""}</section>`;
+  }
+  return `<section class="gc-card card"><h2>Backup</h2>
+    ${BACKUP_PARTS.map(p => `<div class="field"><label for="bk-out-${p}">${BK_LABEL[p]}</label><input id="bk-out-${p}" type="checkbox" data-bkout="${p}" checked></div>`).join("")}
+    <div class="row"><button class="gc-btn btn" data-act="bk-export" id="bk-export">Export</button><button class="gc-btn btn" data-act="bk-import">Import</button>${HIST.length ? '<button class="gc-btn gc-btn--ghost btn danger" data-act="bk-delall">Delete all history</button>' : ""}
+      <input type="file" id="bk-file" accept="application/json,.json" hidden></div>
+    <p class="note">The file is plain text and includes your resume and answers. Keep it somewhere private. AI and speech keys are never included.${tabOnly ? " Remember on this device is off, so anything you import lasts only until you close this tab." : ""}</p></section>`;
+}
 function viewHist() {
-  if (!HIST.length) return `<section class="gc-card card"><h2>History</h2><div class="empty">No sessions yet. Finish an interview and its review is saved here, so you can track your scores by section.</div></section>`;
+  if (!HIST.length) return `<section class="gc-card card"><h2>History</h2><div class="empty">No sessions yet. Finish an interview and its review is saved here, so you can track your scores by section.</div></section>${backupCard()}`;
   const m = secStats(HIST);
   const rows = Object.entries(m).map(([k, v]) => [k, avg(v), v.length]).sort((a, b) => a[1] - b[1]);
   return `<section class="gc-card card"><h2>Progress <small>${HIST.length} sessions saved</small></h2>${trendSVG() || '<p class="muted">Complete two reviewed sessions to see a trend.</p>'}</section>
@@ -267,5 +291,5 @@ function viewHist() {
       return `<div class="hrow"><div><b>${new Date(se.ts).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})}</b>
         <div class="muted" style="font-size:13.5px">${esc(se.personaName || "")}${sessJob(se) ? " &middot; " + esc(sessJob(se)) : ""} &middot; ${ans} answered of ${(se.groups || []).length} &middot; ${fmt(se.secs || 0)} ${a !== null ? "&middot; avg " + a.toFixed(1) + " of 5" : "&middot; no feedback yet"}</div></div>
         <div class="row"><button class="gc-btn btn" data-act="hist-open" data-id="${se.id}">Open review</button><button class="gc-btn gc-btn--ghost btn danger" data-act="hist-del" data-id="${se.id}">Delete</button></div></div>`;
-    }).join("")}</section>`;
+    }).join("")}</section>${backupCard()}`;
 }
