@@ -463,7 +463,7 @@ test("M-6: unlocking a vault that holds the GadgetCraft provider needs a plan", 
   const api2 = fakeApi(), c2 = loadUI(api2), t2 = c2.__t;
   await serverVault(c2, api2, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
   await signIn(c2);
-  t2.GC.me.tier = "lite";
+  t2.GC.me.tier = "lite"; t2.GC.me.features.gadgetcraft_provider = true;
   assert.equal(await t2.vaultUnlock(PASS), true);
   assert.equal(t2.Key.get().provider, "gadgetcraft");
   assert.equal(t2.vaultNote(), "");
@@ -493,4 +493,14 @@ test("review: a held-back GadgetCraft provider stays in the vault when another k
   const opened = await vm.runInContext("vaultOpen", c)(t.VAULT.key, api.vaults.A.blob);
   assert.deepEqual(plain(opened.ai), { provider: "gadgetcraft" });
   assert.deepEqual(plain(opened.speech), { provider: "groq", key: "k2" });
+});
+
+test("unlocking a vault that holds the GadgetCraft provider while the account's provider switch is off keeps it unused", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  await signIn(c);
+  t.GC.me.tier = "lite";   // a plan, but features.gadgetcraft_provider is not true
+  assert.equal(await t.vaultUnlock(PASS), true);
+  assert.notEqual(t.Key.get() && t.Key.get().provider, "gadgetcraft");
+  assert.equal(t.vaultNote(), "GadgetCraft credits aren't available right now.");
 });
