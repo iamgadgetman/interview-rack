@@ -419,3 +419,33 @@ test("flag on: Use GadgetCraft shown as before", () => {
   assert.ok(h.includes("Use GadgetCraft"));
   assert.ok(!h.includes(OFF.replace("'", "&#39;")));
 });
+
+test("a real /v1/me with the switch off clears a GadgetCraft key on the Your job tab", () => {
+  const c = loadUI({ gcApi: "https://api.example" });
+  c.__t.Key.set({ provider: "gadgetcraft" }); c.SAMPLE = { send() {} }; c.CFG.aiName = "Claude"; c.view = "intake";
+  vm.runInContext("gcSetMe", c)({ ...ME, features: { gadgetcraft_provider: false } });
+  assert.equal(c.__t.Key.get(), null);
+  assert.equal(c.SAMPLE, null);
+  assert.equal(c.CFG.aiName, "the AI");
+  c.__t.INTAKE.provider = "anthropic";
+  assert.match(c.__t.viewIntake(), /value="anthropic" selected/);
+});
+
+test("the switch going off mid-interview leaves the running interview alone; unknown /v1/me changes nothing", () => {
+  const c = loadUI({ gcApi: "https://api.example" });
+  const sample = { send() {} };
+  c.__t.Key.set({ provider: "gadgetcraft" }); c.SAMPLE = sample; c.view = "interview";
+  vm.runInContext("gcSetMe", c)({ ...ME, features: { gadgetcraft_provider: false } });
+  assert.equal(c.__t.Key.get().provider, "gadgetcraft");
+  assert.equal(c.SAMPLE, sample);
+  c.view = "intake";
+  vm.runInContext("gcSetMe", c)(vm.runInContext("GC_UNKNOWN", c));
+  assert.equal(c.__t.Key.get().provider, "gadgetcraft");
+});
+
+test("switch off with GadgetCraft still in use shows Stop using GadgetCraft", () => {
+  const c = loadUI({ gcApi: "https://api.example" });
+  c.__t.INTAKE.provider = "gadgetcraft"; c.__t.Key.set({ provider: "gadgetcraft" });
+  c.__t.GC.me = { ...ME, features: { gadgetcraft_provider: false } };
+  assert.match(c.__t.viewIntake(), /data-act="c-key-clear"[^>]*>Stop using GadgetCraft/);
+});

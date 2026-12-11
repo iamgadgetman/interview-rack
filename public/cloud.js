@@ -275,7 +275,8 @@ function gcCard() {
   if (!me && GC.unreachable) body = `<p class="note">Couldn't reach GadgetCraft to check your sign-in.</p>
     <div class="row"><button class="gc-btn btn" data-act="c-gc-retry">Try again</button></div>`;
   else if (me && me.tier && !gcProviderOn()) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(GC_PROVIDER_OFF)}</p>
-    <div class="row"><button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
+    <div class="row">${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
+      <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
       ${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
@@ -370,6 +371,9 @@ function gcSetMe(me) {
   GC.me = me; gcSeen(me); syncSetMe(me);
   if (!me || (me !== GC_UNKNOWN && me.email !== VAULT.who)) vaultForget();
   if (vaultOn()) { VAULT.who = me.email; if (!VAULT.key) vaultLoad(); }
+  // GadgetCraft credits switched off: stop using them, but never under a running interview (the next load clears it).
+  const k = Key.get();
+  if (me && me !== GC_UNKNOWN && !gcProviderOn() && k && k.provider === "gadgetcraft" && view === "intake") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
 }
 // Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
 // may have signed in as someone else. True when the same account is still signed in (or GadgetCraft can't say).
