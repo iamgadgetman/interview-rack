@@ -504,3 +504,64 @@ test("unlocking a vault that holds the GadgetCraft provider while the account's 
   assert.notEqual(t.Key.get() && t.Key.get().provider, "gadgetcraft");
   assert.equal(t.vaultNote(), "GadgetCraft credits aren't available right now.");
 });
+
+// ---- saved keys follow the GadgetCraft switch both ways ----
+const SWITCH_OFF = "GadgetCraft credits aren't available right now.";
+const GC_ON = { email: "A@example.com", tier: "lite", features: { vault: true, gadgetcraft_provider: true } };
+// Unlocks a vault holding GadgetCraft while the tab already uses GadgetCraft; `me` changes what /v1/me said first.
+async function unlockHeld(me = {}, view = "intake") {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  await signIn(c);
+  Object.assign(t.GC.me, me);
+  t.Key.set({ provider: "gadgetcraft" }); c.SAMPLE = { send() {} }; c.CFG.aiName = "Claude"; c.view = view;
+  assert.equal(await t.vaultUnlock(PASS), true);
+  return { c, t };
+}
+
+test("unlocking with the switch off clears GadgetCraft already in use in this tab", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" });   // a plan, but gadgetcraft_provider is not true
+  assert.equal(t.Key.get(), null); assert.equal(c.SAMPLE, null); assert.equal(c.CFG.aiName, "the AI");
+  assert.equal(t.vaultNote(), SWITCH_OFF);
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+});
+
+test("unlocking without a plan also clears GadgetCraft already in use", async () => {
+  const { c, t } = await unlockHeld();
+  assert.equal(t.Key.get(), null); assert.equal(c.SAMPLE, null);
+  assert.equal(t.vaultNote(), NO_PLAN);
+});
+
+test("an unlock outside the Your job tab leaves the running interview's key alone", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" }, "interview");
+  assert.equal(t.Key.get().provider, "gadgetcraft"); assert.ok(c.SAMPLE);
+});
+
+test("the held GadgetCraft choice is applied when the switch comes back on", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" });
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get().provider, "gadgetcraft"); assert.ok(c.SAMPLE);
+  assert.equal(t.VAULT.heldAi, null); assert.equal(t.vaultNote(), "");
+});
+
+test("the held choice is not applied over another key, while locked, mid-interview, or without a plan", async () => {
+  let { c, t } = await unlockHeld({ tier: "lite" });
+  t.Key.set(AI);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.deepEqual(plain(t.Key.get()), AI, "another key in use wins");
+
+  ({ c, t } = await unlockHeld({ tier: "lite" }));
+  t.vaultLock();
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get(), null, "locked");
+
+  ({ c, t } = await unlockHeld({ tier: "lite" }));
+  c.view = "interview";
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get(), null, "mid-interview");
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+
+  ({ c, t } = await unlockHeld({ tier: "lite" }));
+  vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });
+  assert.equal(t.Key.get(), null, "no plan");
+});

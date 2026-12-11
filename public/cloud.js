@@ -336,7 +336,7 @@ async function gcSignOut() {
   try { await gcFetch("/v1/auth/logout", {}); } catch (e) {}
   GC.me = null; GC.step = "email"; GC.busy = false;
   gcSeen(null); vaultForget();   // the derived key goes with the sign-in, so another account never gets these keys
-  const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
+  gcDropKey();
   render();
 }
 async function useGadgetCraft() {
@@ -376,9 +376,14 @@ function gcSetMe(me) {
   if (!me || (me !== GC_UNKNOWN && me.email !== VAULT.who)) vaultForget();
   if (vaultOn()) { VAULT.who = me.email; if (!VAULT.key) vaultLoad(); }
   // GadgetCraft credits switched off: stop using them, but never under a running interview (the next load clears it).
-  const k = Key.get();
-  if (me && me !== GC_UNKNOWN && !gcProviderOn() && k && k.provider === "gadgetcraft" && view === "intake") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
+  if (me && me !== GC_UNKNOWN && !gcProviderOn() && view === "intake") gcDropKey();
+  // Credits back on: the GadgetCraft choice the unlocked vault held back goes into use, unless another key is in use.
+  const held = VAULT.heldAi;
+  if (held && VAULT.key && PROVIDERS[held.provider] && PROVIDERS[held.provider].account && me && me !== GC_UNKNOWN && me.tier && gcProviderOn()
+    && !Key.get() && view === "intake") { VAULT.heldAi = null; VAULT_NOTE = ""; Key.set(held); useKey(held); }
 }
+// Stops using GadgetCraft credits in this tab (a key from another provider stays).
+function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; } }
 // Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
 // may have signed in as someone else. True when the same account is still signed in (or GadgetCraft can't say).
 async function gcStill(who) {
@@ -395,8 +400,8 @@ function vaultApply(obj) {
   const ai = obj && obj.ai, sp = obj && obj.speech;
   VAULT.heldAi = null;
   if (ai && PROVIDERS[ai.provider]) {
-    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; }   // credits need a plan; kept in the vault
-    else if (PROVIDERS[ai.provider].account && !gcProviderOn()) { VAULT.heldAi = ai; VAULT_NOTE = GC_PROVIDER_OFF; }   // credits switched off; kept in the vault
+    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; if (view === "intake") gcDropKey(); }   // credits need a plan; kept in the vault
+    else if (PROVIDERS[ai.provider].account && !gcProviderOn()) { VAULT.heldAi = ai; VAULT_NOTE = GC_PROVIDER_OFF; if (view === "intake") gcDropKey(); }   // credits switched off; kept in the vault
     else { Key.set(ai); useKey(ai); }
   }
   if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
