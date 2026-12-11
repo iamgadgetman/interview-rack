@@ -449,3 +449,31 @@ test("switch off with GadgetCraft still in use shows Stop using GadgetCraft", ()
   c.__t.GC.me = { ...ME, features: { gadgetcraft_provider: false } };
   assert.match(c.__t.viewIntake(), /data-act="c-key-clear"[^>]*>Stop using GadgetCraft/);
 });
+
+// ---- the server's provider_off refusal ----
+const PROVIDER_OFF = { type: "error", error: { type: "provider_off", message: "Interview Rack: GadgetCraft credits aren't available right now" } };
+
+test("a 503 provider_off maps to provider_off for GadgetCraft only", () => {
+  const e = loadCloud().__t.errFromStatus;
+  assert.equal(e(503, PROVIDER_OFF, { account: true }), "provider_off");
+  assert.equal(e(503, PROVIDER_OFF), "upstream_error", "another provider's 503 is unchanged");
+  assert.equal(e(503, {}, { account: true }), "upstream_error");
+});
+
+test("provider_off: cloudSend throws it, asks for a re-check, keeps the sign-in and the key; errCopy words it", async () => {
+  const run = vm.createContext({ AIC: () => "Claude", AI: () => "Claude", setInterval() {}, setTimeout() {}, document: { addEventListener() {} }, addEventListener() {} });
+  vm.runInContext(fs.readFileSync(new URL("../public/run.js", import.meta.url), "utf8") + "\n;globalThis.__e = errCopy;", run);
+  await withApi({ status: 503, body: JSON.stringify(PROVIDER_OFF) }, async base => {
+    const c = loadCloud({ gcApi: base }), GC = c.__t.GC;
+    c.__t.Key.set({ provider: "gadgetcraft" });
+    Object.assign(GC, { me: { email: "me@example.com", tier: "pro" }, known: true, step: "code" });
+    await assert.rejects(c.__t.cloudSend("hi"), e => {
+      assert.equal(e.code, "provider_off"); assert.equal(e.account, true);
+      assert.equal(run.__e(e), "GadgetCraft credits aren't available right now. Use your own AI key on the Your job tab.");
+      return true;
+    });
+    assert.equal(GC.known, false, "the card re-checks /v1/me");
+    assert.equal(GC.me.email, "me@example.com"); assert.equal(GC.step, "code");
+    assert.equal(c.__t.Key.get().provider, "gadgetcraft", "a running interview keeps its key");
+  });
+});

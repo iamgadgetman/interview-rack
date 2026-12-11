@@ -67,6 +67,7 @@ const Key = {
 function errFromStatus(status, body, opts = {}) {
   const msg = String(body && body.error && (body.error.message || body.error.type) || "");
   if (opts.account) {   // GadgetCraft plan credits: the cookie, not a key, is what can be wrong
+    if (body && body.error && body.error.type === "provider_off") return "provider_off";   // GadgetCraft switched its credits off
     if (status === 401) return body && body.error === "signed_out" ? "signed_out" : "upstream_error";
     if (status === 402 || (body && body.error && body.error.type === "needs_plan")) return "needs_plan";
     if (status === 429) return /monthly quota/i.test(msg) ? "no_credits" : "rate_limited";
@@ -96,6 +97,7 @@ async function cloudSend(prompt, opts = {}) {
       e.account = true;
       // the sign-in or plan changed mid-interview: make the Your job card re-check /v1/me
       if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") { GC.step = "email"; gcSeen(null); vaultForget(); } }
+      if (code === "provider_off") GC.known = false;   // the card re-checks /v1/me, which says the switch is off
     }
     return e;
   };
