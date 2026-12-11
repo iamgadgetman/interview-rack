@@ -477,3 +477,15 @@ test("provider_off: cloudSend throws it, asks for a re-check, keeps the sign-in 
     assert.equal(c.__t.Key.get().provider, "gadgetcraft", "a running interview keeps its key");
   });
 });
+
+test("Use GadgetCraft does nothing but explain when a real /v1/me says the switch is off", async () => {
+  await withApi(OK, async (base, seen) => {
+    const c = loadUI({ gcApi: base }), t = c.__t;
+    t.Key.set({ provider: "anthropic", key: "test-not-a-key" });
+    t.GC.me = { ...ME, features: { gadgetcraft_provider: false } };
+    await t.useGadgetCraft();
+    assert.equal(seen.length, 0, "no request");
+    assert.equal(t.Key.get().provider, "anthropic");
+    assert.equal(c.el("c-key-note").textContent, OFF);
+  });
+});

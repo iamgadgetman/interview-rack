@@ -341,6 +341,8 @@ async function gcSignOut() {
 }
 async function useGadgetCraft() {
   if (!CFG.gcApi) return;
+  // Only a real /v1/me saying off stops it here; with none (or unknown) the server answers provider_off itself.
+  if (GC.me && GC.me !== GC_UNKNOWN && !gcProviderOn()) { const n = $("#c-key-note"); if (n) n.textContent = GC_PROVIDER_OFF; return; }
   await checkKey({provider: "gadgetcraft"}, "GadgetCraft is in use for this tab.");
 }
 
