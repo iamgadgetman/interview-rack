@@ -274,6 +274,8 @@ function gcCard() {
   let body;
   if (!me && GC.unreachable) body = `<p class="note">Couldn't reach GadgetCraft to check your sign-in.</p>
     <div class="row"><button class="gc-btn btn" data-act="c-gc-retry">Try again</button></div>`;
+  else if (me && me.tier && !gcProviderOn()) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(GC_PROVIDER_OFF)}</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
       ${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
@@ -354,6 +356,9 @@ const VAULT_COPY = {
 let VAULT_NOTE = "";
 // Vault work can finish late (600,000 PBKDF2 rounds, network): redraw only on the Your job tab, never mid-interview.
 const vaultRender = () => { if (view === "intake") render(); };
+// GadgetCraft credits can be switched off by the account service; only a real /v1/me saying true turns them on.
+const gcProviderOn = () => !!(GC.me && GC.me !== GC_UNKNOWN && GC.me.features && GC.me.features.gadgetcraft_provider === true);
+const GC_PROVIDER_OFF = "GadgetCraft credits aren't available right now.";
 const vaultOn = () => !!(CFG.gcApi && GC.me && GC.me !== GC_UNKNOWN && GC.me.features && GC.me.features.vault === true);
 const vaultFetch = (method, body) => fetch(CFG.gcApi + "/v1/vault", {method, credentials: "include", referrerPolicy: "no-referrer",
   ...(body ? {headers: {"content-type": "application/json"}, body: JSON.stringify(body)} : {})});
@@ -383,6 +388,7 @@ function vaultApply(obj) {
   VAULT.heldAi = null;
   if (ai && PROVIDERS[ai.provider]) {
     if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; }   // credits need a plan; kept in the vault
+    else if (PROVIDERS[ai.provider].account && !gcProviderOn()) { VAULT.heldAi = ai; VAULT_NOTE = GC_PROVIDER_OFF; }   // credits switched off; kept in the vault
     else { Key.set(ai); useKey(ai); }
   }
   if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
@@ -1167,7 +1173,7 @@ async function cloudBoot() {
     const me = await gcMe();
     if (me !== GC_UNKNOWN) {   // can't tell: keep the choice, but don't use it until the card can check again
       gcSetMe(me); GC.known = !!CFG.gcApi;
-      if (me && me.tier) useKey(k); else Key.clear();
+      if (me && me.tier && gcProviderOn()) useKey(k); else Key.clear();
     }
   } else {
     if (k && k.key) useKey(k);

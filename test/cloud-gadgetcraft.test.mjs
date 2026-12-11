@@ -153,7 +153,7 @@ function loadUI(cfg = {}, fetchImpl = fetch) {
   ctx.el = el; ctx.tsCalls = tsCalls;
   return ctx;
 }
-const ME = { email: "a<b>@example.com", tier: "pro", tier_title: "Pro", credits: { pool: 100, used: 58, left: 42 }, features: {} };
+const ME = { email: "a<b>@example.com", tier: "pro", tier_title: "Pro", credits: { pool: 100, used: 58, left: 42 }, features: { gadgetcraft_provider: true } };
 const NOTE = "Your interview text goes from your browser to GadgetCraft, which passes it to Anthropic and keeps no copy. Credits come from your GadgetCraft plan.";
 
 test("the GadgetCraft option is offered only when gcApi is set", () => {
@@ -381,4 +381,41 @@ test("a 401 or 402 mid-interview resets the signed-in state; a successful send m
   Object.assign(c.__t.GC, { me: { email: "x" }, known: true });
   await assert.rejects(c.__t.cloudSend("hi"), e => e.code === "bad_key");
   assert.ok(c.__t.GC.me && c.__t.GC.known);
+});
+
+// ---- the account's gadgetcraft_provider switch ----
+const OFF = "GadgetCraft credits aren't available right now.";
+
+test("signed in with a plan but the provider flag off: no Use GadgetCraft button, says not available", () => {
+  const c = loadUI({ gcApi: "https://api.example" });
+  c.__t.INTAKE.provider = "gadgetcraft";
+  for (const features of [{}, { gadgetcraft_provider: false }, undefined]) {
+    c.__t.GC.me = { ...ME, features };
+    const h = c.__t.viewIntake();
+    assert.ok(h.includes("Signed in as a&lt;b&gt;@example.com"));
+    assert.ok(h.includes(OFF.replace("'", "&#39;")));
+    assert.ok(!h.includes("Use GadgetCraft"));
+    assert.ok(!h.includes("credits left this month"));
+    assert.ok(h.includes("Sign out"));
+    assert.match(h, /<a [^>]*href="https:\/\/gadgetcraft\.cloud\/account"[^>]*>Manage plan<\/a>/);
+  }
+});
+
+test("a tab using GadgetCraft stops using it at load when the flag is off", async () => {
+  await withApi({ body: JSON.stringify({ ...ME, features: { gadgetcraft_provider: false } }) }, async base => {
+    const c = loadUI({ gcApi: base });
+    c.__t.Key.set({ provider: "gadgetcraft" });
+    await c.__t.cloudBoot();
+    assert.equal(c.__t.Key.get(), null);
+    assert.equal(c.SAMPLE, null);
+    assert.equal(c.CFG.aiName, "the AI");
+  });
+});
+
+test("flag on: Use GadgetCraft shown as before", () => {
+  const c = loadUI({ gcApi: "https://api.example" });
+  c.__t.INTAKE.provider = "gadgetcraft"; c.__t.GC.me = ME;
+  const h = c.__t.viewIntake();
+  assert.ok(h.includes("Use GadgetCraft"));
+  assert.ok(!h.includes(OFF.replace("'", "&#39;")));
 });
