@@ -276,8 +276,9 @@ function gcCard() {
   let body;
   if (!me && GC.unreachable) body = `<p class="note">Couldn't reach GadgetCraft to check your sign-in.</p>
     <div class="row"><button class="gc-btn btn" data-act="c-gc-retry">Try again</button></div>`;
-  else if (me && me.tier && !gcProviderOn()) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(GC_PROVIDER_OFF)}</p>
-    <div class="row">${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
+  else if (me && !gcProviderOn()) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(GC_PROVIDER_OFF)}</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-gc-recheck" ${busy}>Check again</button>
+      ${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
@@ -285,6 +286,7 @@ function gcCard() {
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(errCopy({code: "needs_plan"}))}</p>
     <div class="row"><a class="gc-btn gc-btn--primary btn pri" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Upgrade</a>
+      <button class="gc-btn btn" data-act="c-gc-recheck" ${busy}>Check again</button>
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button></div>`;
   else if (GC.step === "code") body = `<div class="field"><label for="c-gc-code">Code<small>We emailed a code to ${esc(GC.email)}.</small></label>
       <input id="c-gc-code" class="gc-input" type="text" inputmode="text" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false"></div>
@@ -1096,11 +1098,12 @@ document.addEventListener("click", ev => {
   const el = ev.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
-  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); vaultSave(); }
+  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; render(); vaultSave(); }
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
   else if (a === "c-gc-retry") { GC.unreachable = false; render(); }
+  else if (a === "c-gc-recheck") { GC.known = false; render(); }   // the redraw re-reads /v1/me (afterIntake)
   else if (a === "c-gc-use") useGadgetCraft();
   else if (a === "c-gc-out") gcSignOut();
   else if (a === "c-skey-save") saveSpeechKey();
@@ -1159,7 +1162,7 @@ async function saveKey() {
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
   const prev = Key.get(); Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;
