@@ -387,6 +387,10 @@ function gcSetMe(me) {
   const held = VAULT.heldAi;
   if (held && VAULT.key && PROVIDERS[held.provider] && PROVIDERS[held.provider].account && me && me !== GC_UNKNOWN && me.tier && gcProviderOn()
     && !Key.get() && view === "intake") { VAULT.heldAi = null; vaultHeldNoteClear(); Key.set(held); useKey(held); }
+  // Still held: its note gives the current reason, in vaultApply's order (no plan first). Other notes stay.
+  if (VAULT.heldAi && me && me !== GC_UNKNOWN && (VAULT_NOTE === VAULT_COPY.noPlan || VAULT_NOTE === GC_PROVIDER_OFF)) {
+    if (!me.tier) VAULT_NOTE = VAULT_COPY.noPlan; else if (!gcProviderOn()) VAULT_NOTE = GC_PROVIDER_OFF;
+  }
 }
 // Stops using GadgetCraft credits in this tab (a key from another provider stays). Returns the key it dropped, if any.
 function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; return k; } return null; }

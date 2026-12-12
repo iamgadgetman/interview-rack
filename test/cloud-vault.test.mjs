@@ -698,3 +698,22 @@ test("minor: credits turning off while saved keys are locked hold nothing", asyn
   assert.equal(t.VAULT.heldAi, null);
   assert.equal(t.vaultNote(), "");
 });
+
+test("review: a held choice's note follows the real reason (no plan beats a stale not-available)", async () => {
+  let { c, t } = await unlockedOn();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  assert.equal(t.vaultNote(), SWITCH_OFF);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });   // credits back, plan gone
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+  assert.equal(t.vaultNote(), NO_PLAN, "credits on, no plan");
+
+  ({ c, t } = await unlockedOn());
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME, tier: null });   // off and no plan: same wording as an unlock
+  assert.equal(t.vaultNote(), NO_PLAN, "off and no plan");
+
+  ({ c, t } = await unlockedOn());
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  setNote(c, UNREACHABLE);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });
+  assert.equal(t.vaultNote(), UNREACHABLE, "an unrelated note stays");
+});
