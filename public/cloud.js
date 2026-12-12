@@ -378,14 +378,24 @@ function gcSetMe(me) {
   if (!me || (me !== GC_UNKNOWN && me.email !== VAULT.who)) vaultForget();
   if (vaultOn()) { VAULT.who = me.email; if (!VAULT.key) vaultLoad(); }
   // GadgetCraft credits switched off: stop using them, but never under a running interview (the next load clears it).
-  if (me && me !== GC_UNKNOWN && !gcProviderOn() && view === "intake") gcDropKey();
+  // With the saved keys unlocked, the dropped choice is held, so a later save keeps it and it returns when credits do.
+  if (me && me !== GC_UNKNOWN && !gcProviderOn() && view === "intake") {
+    const dropped = gcDropKey();
+    if (dropped && VAULT.key) { VAULT.heldAi = dropped; VAULT_NOTE = GC_PROVIDER_OFF; }
+  }
   // Credits back on: the GadgetCraft choice the unlocked vault held back goes into use, unless another key is in use.
   const held = VAULT.heldAi;
   if (held && VAULT.key && PROVIDERS[held.provider] && PROVIDERS[held.provider].account && me && me !== GC_UNKNOWN && me.tier && gcProviderOn()
-    && !Key.get() && view === "intake") { VAULT.heldAi = null; VAULT_NOTE = ""; Key.set(held); useKey(held); }
+    && !Key.get() && view === "intake") { VAULT.heldAi = null; vaultHeldNoteClear(); Key.set(held); useKey(held); }
+  // Still held: its note gives the current reason, in vaultApply's order (no plan first). Other notes stay.
+  if (VAULT.heldAi && me && me !== GC_UNKNOWN && (VAULT_NOTE === VAULT_COPY.noPlan || VAULT_NOTE === GC_PROVIDER_OFF)) {
+    if (!me.tier) VAULT_NOTE = VAULT_COPY.noPlan; else if (!gcProviderOn()) VAULT_NOTE = GC_PROVIDER_OFF;
+  }
 }
-// Stops using GadgetCraft credits in this tab (a key from another provider stays).
-function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; } }
+// Stops using GadgetCraft credits in this tab (a key from another provider stays). Returns the key it dropped, if any.
+function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; return k; } return null; }
+// Clears the Saved keys note only when it explains a held GadgetCraft choice; other notes stay.
+function vaultHeldNoteClear() { if (VAULT_NOTE === VAULT_COPY.noPlan || VAULT_NOTE === GC_PROVIDER_OFF) VAULT_NOTE = ""; }
 // Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
 // may have signed in as someone else. True when the same account is still signed in (or GadgetCraft can't say).
 async function gcStill(who) {
@@ -1098,7 +1108,7 @@ document.addEventListener("click", ev => {
   const el = ev.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
-  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; render(); vaultSave(); }
+  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; vaultHeldNoteClear(); render(); vaultSave(); }
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
@@ -1162,7 +1172,7 @@ async function saveKey() {
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
   const prev = Key.get(); Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; vaultHeldNoteClear(); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;

@@ -629,3 +629,91 @@ test("review M1: choosing another key or Forget key drops the held GadgetCraft c
   assert.deepEqual(plain(t.Key.get()), AI);
   assert.equal(t.VAULT.heldAi, null, "a checked key replaces the held choice");
 });
+
+// ---- deferred minors from the switch review ----
+const setNote = (c, s) => vm.runInContext("VAULT_NOTE = " + JSON.stringify(s), c);
+const GC_OFF_ME = { ...GC_ON, features: { vault: true, gadgetcraft_provider: false } };
+
+test("minor: Forget key clears the not-available and no-plan notes", async () => {
+  let { c, t } = await unlockHeld({ tier: "lite" });
+  assert.equal(t.vaultNote(), SWITCH_OFF);
+  click(c, "c-key-clear");
+  assert.equal(t.vaultNote(), "", "not available");
+
+  ({ c, t } = await unlockHeld());
+  assert.equal(t.vaultNote(), NO_PLAN);
+  click(c, "c-key-clear");
+  assert.equal(t.vaultNote(), "", "no plan");
+});
+
+test("minor: a key that passes its check clears the not-available note", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" });
+  c.fetch = async (url, init) => new URL(url).hostname === "api.anthropic.com"
+    ? { status: 200, ok: true, json: async () => ({ content: [{ type: "text", text: "{\"ok\":true}" }] }) } : c.__api(url, init);
+  await t.checkKey(AI, "ok");
+  assert.equal(t.vaultNote(), "");
+});
+
+test("minor: putting the held choice back into use keeps an unrelated note", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" });
+  setNote(c, UNREACHABLE);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get().provider, "gadgetcraft");
+  assert.equal(t.vaultNote(), UNREACHABLE);
+});
+
+// Saved keys holding GadgetCraft, unlocked while credits are on, so GadgetCraft is in use.
+async function unlockedOn() {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  await signIn(c);
+  Object.assign(t.GC.me, GC_ON);
+  c.view = "intake";
+  assert.equal(await t.vaultUnlock(PASS), true);
+  assert.equal(t.Key.get().provider, "gadgetcraft");
+  return { api, c, t };
+}
+
+test("minor: credits turning off while saved keys are unlocked hold the GadgetCraft choice, and a save keeps it", async () => {
+  const { api, c, t } = await unlockedOn();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  assert.equal(t.Key.get(), null);
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+  assert.equal(t.vaultNote(), SWITCH_OFF);
+  t.SpeechKey.set({ provider: "groq", key: "k2" });
+  await t.vaultSave();
+  const opened = await vm.runInContext("vaultOpen", c)(t.VAULT.key, api.vaults.A.blob);
+  assert.deepEqual(plain(opened.ai), { provider: "gadgetcraft" });
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get().provider, "gadgetcraft", "back in use when credits return");
+  assert.equal(t.VAULT.heldAi, null);
+  assert.equal(t.vaultNote(), "");
+});
+
+test("minor: credits turning off while saved keys are locked hold nothing", async () => {
+  const { c, t } = await unlockedOn();
+  t.vaultLock();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  assert.equal(t.Key.get(), null);
+  assert.equal(t.VAULT.heldAi, null);
+  assert.equal(t.vaultNote(), "");
+});
+
+test("review: a held choice's note follows the real reason (no plan beats a stale not-available)", async () => {
+  let { c, t } = await unlockedOn();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  assert.equal(t.vaultNote(), SWITCH_OFF);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });   // credits back, plan gone
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+  assert.equal(t.vaultNote(), NO_PLAN, "credits on, no plan");
+
+  ({ c, t } = await unlockedOn());
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME, tier: null });   // off and no plan: same wording as an unlock
+  assert.equal(t.vaultNote(), NO_PLAN, "off and no plan");
+
+  ({ c, t } = await unlockedOn());
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  setNote(c, UNREACHABLE);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });
+  assert.equal(t.vaultNote(), UNREACHABLE, "an unrelated note stays");
+});
