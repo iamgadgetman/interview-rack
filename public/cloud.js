@@ -273,20 +273,25 @@ async function gcMe() {
 }
 function gcCard() {
   const me = GC.me, busy = GC.busy ? "disabled" : "", k = Key.get(), inUse = !!(k && k.provider === "gadgetcraft");
+  // Also offered while the unlocked saved keys hold GadgetCraft back, so that choice can be dropped from them
+  // (locked, replaced or deleted saved keys can't be saved to, so then it isn't offered).
+  const STOP = '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>', held = !!(VAULT.heldAi && VAULT.key);
+  const stopBtn = inUse || held ? STOP : "", heldBtn = held ? STOP : "";   // the no-plan card offers it for a held choice only
   let body;
   if (!me && GC.unreachable) body = `<p class="note">Couldn't reach GadgetCraft to check your sign-in.</p>
     <div class="row"><button class="gc-btn btn" data-act="c-gc-retry">Try again</button></div>`;
   else if (me && !gcProviderOn()) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(GC_PROVIDER_OFF)}</p>
     <div class="row"><button class="gc-btn btn" data-act="c-gc-recheck" ${busy}>Check again</button>
-      ${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
+      ${stopBtn}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
-      ${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
+      ${stopBtn}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(errCopy({code: "needs_plan"}))}</p>
     <div class="row"><a class="gc-btn gc-btn--primary btn pri" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Upgrade</a>
       <button class="gc-btn btn" data-act="c-gc-recheck" ${busy}>Check again</button>
+      ${heldBtn}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button></div>`;
   else if (GC.step === "code") body = `<div class="field"><label for="c-gc-code">Code<small>We emailed a code to ${esc(GC.email)}.</small></label>
       <input id="c-gc-code" class="gc-input" type="text" inputmode="text" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false"></div>
@@ -381,7 +386,7 @@ function gcSetMe(me) {
   // With the saved keys unlocked, the dropped choice is held, so a later save keeps it and it returns when credits do.
   if (me && me !== GC_UNKNOWN && !gcProviderOn() && view === "intake") {
     const dropped = gcDropKey();
-    if (dropped && VAULT.key) { VAULT.heldAi = dropped; VAULT_NOTE = GC_PROVIDER_OFF; }
+    if (dropped && VAULT.key) { VAULT.heldAi = dropped; if (!VAULT_NOTE || VAULT_NOTE === VAULT_COPY.noPlan) VAULT_NOTE = GC_PROVIDER_OFF; }   // an unrelated note stays
   }
   // Credits back on: the GadgetCraft choice the unlocked vault held back goes into use, unless another key is in use.
   const held = VAULT.heldAi;
