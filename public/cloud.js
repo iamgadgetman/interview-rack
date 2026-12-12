@@ -399,9 +399,10 @@ function gcSetMe(me) {
 }
 // Stops using GadgetCraft credits in this tab (a key from another provider stays). Returns the key it dropped, if any.
 function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; return k; } return null; }
-// Why the unlocked saved keys hold GadgetCraft back, in vaultApply's order (no plan first); "" when nothing is held.
+// Why the unlocked saved keys hold GadgetCraft back, in vaultApply's order (no plan first). "" when nothing is held,
+// the saved keys aren't unlocked, another key is in use (a save writes that key over the held one), or nothing stops it.
 function vaultHeldNote() {
-  if (!VAULT.heldAi || !VAULT.key) return "";
+  if (!VAULT.heldAi || !VAULT.key || Key.get()) return "";
   const me = GC.me;
   return !(me && me !== GC_UNKNOWN && me.tier) ? VAULT_COPY.noPlan : !gcProviderOn() ? GC_PROVIDER_OFF : "";
 }
@@ -498,7 +499,8 @@ async function vaultUnlock(pass) {
   finally { VAULT.busy = false; vaultRender(); }
 }
 // Re-encrypts this tab's keys and saves them, while unlocked. A 409 never overwrites: see vaultAdopt.
-async function vaultSave() {
+// keepNote: a save that works leaves "Couldn't reach GadgetCraft" alone (it reports a failed delete, not this save).
+async function vaultSave(keepNote) {
   if (VAULT.state !== "open" || !VAULT.key || !vaultOn()) return;
   if (VAULT.busy) { VAULT.again = true; return; }
   const who = gcWho(), key = VAULT.key, row = VAULT.row;
@@ -508,7 +510,7 @@ async function vaultSave() {
     const r = await vaultFetch("PUT", {blob, salt: row.salt, kdf: row.kdf, version: row.version + 1});
     const j = await r.json().catch(() => ({}));
     if (gcWho() !== who || VAULT.key !== key) return;
-    if (r.ok) { VAULT.row = {...row, blob, version: j.version, updated_at: j.updated_at}; if (VAULT_NOTE === VAULT_COPY.unreachable) VAULT_NOTE = ""; }
+    if (r.ok) { VAULT.row = {...row, blob, version: j.version, updated_at: j.updated_at}; if (!keepNote && VAULT_NOTE === VAULT_COPY.unreachable) VAULT_NOTE = ""; }
     else if (r.status === 401) vaultSignedOut();
     else if (r.status === 409) await vaultAdopt(key, row.salt, who);
     else VAULT_NOTE = VAULT_COPY.unreachable;
@@ -555,9 +557,9 @@ async function vaultDelete() {
     else if (r.status === 401) vaultSignedOut();
     else VAULT_NOTE = VAULT_COPY.unreachable;
   } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
-  finally {   // a save asked for meanwhile (Forget key, Stop using GadgetCraft) runs now if the saved keys are still there
-    VAULT.busy = false; vaultRender();
-    if (VAULT.again) { VAULT.again = false; vaultSave(); }
+  finally {   // a save asked for meanwhile (Forget key, Stop using GadgetCraft) runs now if the saved keys are still there;
+    VAULT.busy = false; vaultRender();   // a failed delete's note stays
+    if (VAULT.again) { VAULT.again = false; vaultSave(true); }
   }
 }
 function vaultCard() {

@@ -803,6 +803,7 @@ test("minors2: Stop clicked while a delete of the saved keys fails is still save
   assert.ok(await waitFor(() => api.puts().length > before && !t.VAULT.busy), "the click's save ran after the delete");
   const opened = await vm.runInContext("vaultOpen", c)(t.VAULT.key, api.vaults.A.blob);
   assert.equal(opened.ai, null);
+  assert.equal(t.vaultNote(), UNREACHABLE, "the failed delete still says so after the save");
 });
 
 const VAULT_NOTE_HTML = s => `id="c-vault-note">${s}<`;
@@ -819,6 +820,14 @@ test("minors2: a held choice keeps its reason after an unrelated note clears", a
   assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)), "no plan");
   t.VAULT.heldAi = null;
   assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "nothing held, no note");
+});
+
+test("review: no held reason while another key is in use (a save writes that key over the held choice)", async () => {
+  const { c, t } = await unlockHeld(PLAN_ON);
+  t.Key.set(AI);
+  setNote(c, "");
+  assert.ok(t.VAULT.heldAi);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")));
 });
 
 test("minors2: a held choice can be dropped while the provider dropdown is not on GadgetCraft", async () => {
