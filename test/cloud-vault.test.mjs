@@ -772,3 +772,17 @@ test("polish: credits turning off mid-interview keep the key and hold nothing", 
   assert.equal(t.VAULT.heldAi, null);
   assert.equal(t.vaultNote(), "");
 });
+
+test("review: no Stop button for a held choice once the saved keys are locked, replaced or deleted", async () => {
+  const { c, t } = await unlockedOn();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  t.INTAKE.provider = "gadgetcraft";
+  assert.match(view(t), STOP_BTN, "unlocked: offered");
+  Object.assign(t.VAULT, { key: null, state: "locked" });   // replaced on another device: the key goes, heldAi stays
+  assert.ok(t.VAULT.heldAi);
+  assert.doesNotMatch(view(t), STOP_BTN, "locked");
+  Object.assign(t.VAULT, { row: null, state: "none" });      // deleted on another device
+  assert.doesNotMatch(view(t), STOP_BTN, "deleted");
+  vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });   // the no-plan card too
+  assert.doesNotMatch(view(t), STOP_BTN, "no-plan card");
+});

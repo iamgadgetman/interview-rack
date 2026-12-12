@@ -273,9 +273,10 @@ async function gcMe() {
 }
 function gcCard() {
   const me = GC.me, busy = GC.busy ? "disabled" : "", k = Key.get(), inUse = !!(k && k.provider === "gadgetcraft");
-  // Also offered while the saved keys hold GadgetCraft back, so that choice can be dropped from them.
-  const STOP = '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>';
-  const stopBtn = inUse || VAULT.heldAi ? STOP : "", heldBtn = VAULT.heldAi ? STOP : "";   // the no-plan card offers it for a held choice only
+  // Also offered while the unlocked saved keys hold GadgetCraft back, so that choice can be dropped from them
+  // (locked, replaced or deleted saved keys can't be saved to, so then it isn't offered).
+  const STOP = '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>', held = !!(VAULT.heldAi && VAULT.key);
+  const stopBtn = inUse || held ? STOP : "", heldBtn = held ? STOP : "";   // the no-plan card offers it for a held choice only
   let body;
   if (!me && GC.unreachable) body = `<p class="note">Couldn't reach GadgetCraft to check your sign-in.</p>
     <div class="row"><button class="gc-btn btn" data-act="c-gc-retry">Try again</button></div>`;
