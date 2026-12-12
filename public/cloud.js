@@ -67,6 +67,7 @@ const Key = {
 function errFromStatus(status, body, opts = {}) {
   const msg = String(body && body.error && (body.error.message || body.error.type) || "");
   if (opts.account) {   // GadgetCraft plan credits: the cookie, not a key, is what can be wrong
+    if (body && body.error && body.error.type === "provider_off") return "provider_off";   // GadgetCraft switched its credits off
     if (status === 401) return body && body.error === "signed_out" ? "signed_out" : "upstream_error";
     if (status === 402 || (body && body.error && body.error.type === "needs_plan")) return "needs_plan";
     if (status === 429) return /monthly quota/i.test(msg) ? "no_credits" : "rate_limited";
@@ -96,6 +97,7 @@ async function cloudSend(prompt, opts = {}) {
       e.account = true;
       // the sign-in or plan changed mid-interview: make the Your job card re-check /v1/me
       if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") { GC.step = "email"; gcSeen(null); vaultForget(); } }
+      if (code === "provider_off") GC.known = false;   // the card re-checks /v1/me, which says the switch is off
     }
     return e;
   };
@@ -274,8 +276,9 @@ function gcCard() {
   let body;
   if (!me && GC.unreachable) body = `<p class="note">Couldn't reach GadgetCraft to check your sign-in.</p>
     <div class="row"><button class="gc-btn btn" data-act="c-gc-retry">Try again</button></div>`;
-  else if (me && me.tier && !gcProviderOn()) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(GC_PROVIDER_OFF)}</p>
-    <div class="row">${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
+  else if (me && !gcProviderOn()) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(GC_PROVIDER_OFF)}</p>
+    <div class="row"><button class="gc-btn btn" data-act="c-gc-recheck" ${busy}>Check again</button>
+      ${inUse ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
@@ -283,6 +286,7 @@ function gcCard() {
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
   else if (me) body = `<p>Signed in as ${esc(me.email)}</p><p class="note">${esc(errCopy({code: "needs_plan"}))}</p>
     <div class="row"><a class="gc-btn gc-btn--primary btn pri" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Upgrade</a>
+      <button class="gc-btn btn" data-act="c-gc-recheck" ${busy}>Check again</button>
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button></div>`;
   else if (GC.step === "code") body = `<div class="field"><label for="c-gc-code">Code<small>We emailed a code to ${esc(GC.email)}.</small></label>
       <input id="c-gc-code" class="gc-input" type="text" inputmode="text" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false"></div>
@@ -334,11 +338,13 @@ async function gcSignOut() {
   try { await gcFetch("/v1/auth/logout", {}); } catch (e) {}
   GC.me = null; GC.step = "email"; GC.busy = false;
   gcSeen(null); vaultForget();   // the derived key goes with the sign-in, so another account never gets these keys
-  const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
+  gcDropKey();
   render();
 }
 async function useGadgetCraft() {
   if (!CFG.gcApi) return;
+  // Only a real /v1/me saying off stops it here; with none (or unknown) the server answers provider_off itself.
+  if (GC.me && GC.me !== GC_UNKNOWN && !gcProviderOn()) { const n = $("#c-key-note"); if (n) n.textContent = GC_PROVIDER_OFF; return; }
   await checkKey({provider: "gadgetcraft"}, "GadgetCraft is in use for this tab.");
 }
 
@@ -372,9 +378,14 @@ function gcSetMe(me) {
   if (!me || (me !== GC_UNKNOWN && me.email !== VAULT.who)) vaultForget();
   if (vaultOn()) { VAULT.who = me.email; if (!VAULT.key) vaultLoad(); }
   // GadgetCraft credits switched off: stop using them, but never under a running interview (the next load clears it).
-  const k = Key.get();
-  if (me && me !== GC_UNKNOWN && !gcProviderOn() && k && k.provider === "gadgetcraft" && view === "intake") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; }
+  if (me && me !== GC_UNKNOWN && !gcProviderOn() && view === "intake") gcDropKey();
+  // Credits back on: the GadgetCraft choice the unlocked vault held back goes into use, unless another key is in use.
+  const held = VAULT.heldAi;
+  if (held && VAULT.key && PROVIDERS[held.provider] && PROVIDERS[held.provider].account && me && me !== GC_UNKNOWN && me.tier && gcProviderOn()
+    && !Key.get() && view === "intake") { VAULT.heldAi = null; VAULT_NOTE = ""; Key.set(held); useKey(held); }
 }
+// Stops using GadgetCraft credits in this tab (a key from another provider stays).
+function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; } }
 // Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
 // may have signed in as someone else. True when the same account is still signed in (or GadgetCraft can't say).
 async function gcStill(who) {
@@ -391,8 +402,8 @@ function vaultApply(obj) {
   const ai = obj && obj.ai, sp = obj && obj.speech;
   VAULT.heldAi = null;
   if (ai && PROVIDERS[ai.provider]) {
-    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; }   // credits need a plan; kept in the vault
-    else if (PROVIDERS[ai.provider].account && !gcProviderOn()) { VAULT.heldAi = ai; VAULT_NOTE = GC_PROVIDER_OFF; }   // credits switched off; kept in the vault
+    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; if (view === "intake") gcDropKey(); }   // credits need a plan; kept in the vault
+    else if (PROVIDERS[ai.provider].account && !gcProviderOn()) { VAULT.heldAi = ai; VAULT_NOTE = GC_PROVIDER_OFF; if (view === "intake") gcDropKey(); }   // credits switched off; kept in the vault
     else { Key.set(ai); useKey(ai); }
   }
   if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
@@ -1087,11 +1098,12 @@ document.addEventListener("click", ev => {
   const el = ev.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
-  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; render(); vaultSave(); }
+  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; render(); vaultSave(); }
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
   else if (a === "c-gc-retry") { GC.unreachable = false; render(); }
+  else if (a === "c-gc-recheck") { GC.known = false; render(); }   // the redraw re-reads /v1/me (afterIntake)
   else if (a === "c-gc-use") useGadgetCraft();
   else if (a === "c-gc-out") gcSignOut();
   else if (a === "c-skey-save") saveSpeechKey();
@@ -1150,7 +1162,7 @@ async function saveKey() {
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
   const prev = Key.get(); Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;

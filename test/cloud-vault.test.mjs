@@ -504,3 +504,128 @@ test("unlocking a vault that holds the GadgetCraft provider while the account's 
   assert.notEqual(t.Key.get() && t.Key.get().provider, "gadgetcraft");
   assert.equal(t.vaultNote(), "GadgetCraft credits aren't available right now.");
 });
+
+// ---- saved keys follow the GadgetCraft switch both ways ----
+const SWITCH_OFF = "GadgetCraft credits aren't available right now.";
+const GC_ON = { email: "A@example.com", tier: "lite", features: { vault: true, gadgetcraft_provider: true } };
+// Unlocks a vault holding GadgetCraft while the tab already uses GadgetCraft; `me` changes what /v1/me said first.
+async function unlockHeld(me = {}, view = "intake") {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  await signIn(c);
+  Object.assign(t.GC.me, me);
+  t.Key.set({ provider: "gadgetcraft" }); c.SAMPLE = { send() {} }; c.CFG.aiName = "Claude"; c.view = view;
+  assert.equal(await t.vaultUnlock(PASS), true);
+  return { c, t };
+}
+
+test("unlocking with the switch off clears GadgetCraft already in use in this tab", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" });   // a plan, but gadgetcraft_provider is not true
+  assert.equal(t.Key.get(), null); assert.equal(c.SAMPLE, null); assert.equal(c.CFG.aiName, "the AI");
+  assert.equal(t.vaultNote(), SWITCH_OFF);
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+});
+
+test("unlocking without a plan also clears GadgetCraft already in use", async () => {
+  const { c, t } = await unlockHeld();
+  assert.equal(t.Key.get(), null); assert.equal(c.SAMPLE, null);
+  assert.equal(t.vaultNote(), NO_PLAN);
+});
+
+test("an unlock outside the Your job tab leaves the running interview's key alone", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" }, "interview");
+  assert.equal(t.Key.get().provider, "gadgetcraft"); assert.ok(c.SAMPLE);
+});
+
+test("the held GadgetCraft choice is applied when the switch comes back on", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" });
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get().provider, "gadgetcraft"); assert.ok(c.SAMPLE);
+  assert.equal(t.VAULT.heldAi, null); assert.equal(t.vaultNote(), "");
+});
+
+test("the held choice is not applied over another key, while locked, mid-interview, or without a plan", async () => {
+  let { c, t } = await unlockHeld({ tier: "lite" });
+  t.Key.set(AI);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.deepEqual(plain(t.Key.get()), AI, "another key in use wins");
+
+  ({ c, t } = await unlockHeld({ tier: "lite" }));
+  t.vaultLock();
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get(), null, "locked");
+
+  ({ c, t } = await unlockHeld({ tier: "lite" }));
+  c.view = "interview";
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get(), null, "mid-interview");
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+
+  ({ c, t } = await unlockHeld({ tier: "lite" }));
+  vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });
+  assert.equal(t.Key.get(), null, "no plan");
+});
+
+// ---- final review fixes ----
+// A tab whose saved keys hold GadgetCraft back (switch off); /v1/me answers `me()` from now on.
+async function heldTab(me) {
+  const { c, t } = await unlockHeld({ tier: "lite" });
+  const api = c.fetch;
+  c.fetch = async (url, init) => new URL(url).pathname === "/v1/me"
+    ? { status: 200, ok: true, json: async () => me() } : api(url, init);
+  t.INTAKE.provider = "gadgetcraft";
+  return { c, t };
+}
+const tick = () => new Promise(r => setTimeout(r, 20));
+
+test("review I1: Check again on the off card re-reads /v1/me and applies the held choice once credits are back", async () => {
+  let on = false;
+  const { c, t } = await heldTab(() => on ? { ...GC_ON } : { ...GC_ON, features: { vault: true, gadgetcraft_provider: false } });
+  t.GC.known = true;
+  assert.match(view(t), /data-act="c-gc-recheck"[^>]*>Check again</);
+  on = true;
+  click(c, "c-gc-recheck");
+  vm.runInContext("afterIntake", c)();   // what the redraw runs
+  await tick();
+  assert.equal(t.Key.get().provider, "gadgetcraft");
+  assert.equal(t.VAULT.heldAi, null);
+});
+
+test("review I1: the no-plan card also offers Check again", () => {
+  const { t } = { t: loadUI(fakeApi()).__t };
+  t.INTAKE.provider = "gadgetcraft";
+  t.GC.me = { email: "a@example.com", tier: null, features: { vault: true, gadgetcraft_provider: true } };
+  assert.match(view(t), /data-act="c-gc-recheck"[^>]*>Check again</);
+});
+
+test("review I2: the held choice is not applied while the saved keys are locked but still held", async () => {
+  const { c, t } = await unlockHeld({ tier: "lite" });
+  t.VAULT.key = null;   // e.g. replaced on another device: the key goes, heldAi stays
+  assert.ok(t.VAULT.heldAi);
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get(), null);
+});
+
+test("review M3: with credits off, a signed-in account with no plan sees not available, not Upgrade", () => {
+  const t = loadUI(fakeApi()).__t;
+  t.INTAKE.provider = "gadgetcraft";
+  t.GC.me = { email: "a@example.com", tier: null, features: { vault: true, gadgetcraft_provider: false } };
+  const h = view(t);
+  assert.ok(h.includes(SWITCH_OFF));
+  assert.ok(!/>Upgrade</.test(h));
+});
+
+test("review M1: choosing another key or Forget key drops the held GadgetCraft choice", async () => {
+  let { c, t } = await unlockHeld({ tier: "lite" });
+  click(c, "c-key-clear");
+  assert.equal(t.VAULT.heldAi, null, "Forget key");
+  vm.runInContext("gcSetMe", c)({ ...GC_ON });
+  assert.equal(t.Key.get(), null);
+
+  ({ c, t } = await unlockHeld({ tier: "lite" }));
+  c.fetch = async (url, init) => new URL(url).hostname === "api.anthropic.com"
+    ? { status: 200, ok: true, json: async () => ({ content: [{ type: "text", text: "{\"ok\":true}" }] }) } : c.__api(url, init);
+  await t.checkKey(AI, "ok");
+  assert.deepEqual(plain(t.Key.get()), AI);
+  assert.equal(t.VAULT.heldAi, null, "a checked key replaces the held choice");
+});

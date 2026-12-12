@@ -8,6 +8,7 @@ const errCopy = e => {
     : c === "bad_key" ? "Your AI key was rejected. Check it on the Your job tab and enter it again."
     : c === "cors_blocked" ? "Your Anthropic organization does not allow calls from a browser (zero-retention and customer-key organizations block them). Use a key from another organization, or OpenRouter."
     : c === "signed_out" ? "You're signed out of GadgetCraft. Sign in again on the Your job tab."
+    : c === "provider_off" ? "GadgetCraft credits aren't available right now. Use your own AI key on the Your job tab."
     : c === "needs_plan" ? "GadgetCraft credits need a plan. Upgrade at gadgetcraft.cloud/account, or use your own AI key."
     : c === "no_credits" && e.account ? "This month's GadgetCraft credits are used up. Upgrade at gadgetcraft.cloud/account, or use your own AI key until they reset."
     : c === "no_credits" ? "Your AI account is out of credit or hit its spend limit. Add credit with your provider, then retry."
