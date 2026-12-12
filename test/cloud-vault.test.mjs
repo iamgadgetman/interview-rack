@@ -717,3 +717,58 @@ test("review: a held choice's note follows the real reason (no plan beats a stal
   vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });
   assert.equal(t.vaultNote(), UNREACHABLE, "an unrelated note stays");
 });
+
+// ---- polish: the last deferred minors ----
+const STOP_BTN = /data-act="c-key-clear">Stop using GadgetCraft</;
+const PLAN_ON = { tier: null, features: { vault: true, gadgetcraft_provider: true } };
+const okFetch = c => { c.fetch = async (url, init) => new URL(url).hostname === "api.anthropic.com"
+  ? { status: 200, ok: true, json: async () => ({ content: [{ type: "text", text: "{\"ok\":true}" }] }) } : c.__api(url, init); };
+
+test("polish: credits turning off keep an unrelated Saved keys note", async () => {
+  const { c, t } = await unlockedOn();
+  setNote(c, UNREACHABLE);
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
+  assert.equal(t.vaultNote(), UNREACHABLE);
+});
+
+test("polish: a held GadgetCraft choice can be dropped with Stop using GadgetCraft", async () => {
+  const { api, c, t } = await unlockedOn();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  t.INTAKE.provider = "gadgetcraft";
+  assert.equal(t.Key.get(), null);
+  assert.match(view(t), STOP_BTN, "not available card");
+  const before = api.puts().length;
+  click(c, "c-key-clear");
+  assert.equal(t.VAULT.heldAi, null);
+  assert.equal(t.vaultNote(), "");
+  assert.ok(await waitFor(() => api.puts().length > before && !t.VAULT.busy), "saved");
+  const opened = await vm.runInContext("vaultOpen", c)(t.VAULT.key, api.vaults.A.blob);
+  assert.equal(opened.ai, null);
+});
+
+test("polish: the no-plan card offers Stop using GadgetCraft only while a choice is held", async () => {
+  const { t } = await unlockHeld(PLAN_ON);
+  t.INTAKE.provider = "gadgetcraft";
+  assert.equal(t.vaultNote(), NO_PLAN);
+  assert.match(view(t), STOP_BTN);
+  t.VAULT.heldAi = null;
+  assert.doesNotMatch(view(t), STOP_BTN);
+});
+
+test("polish: a key that passes its check clears the no-plan note", async () => {
+  const { c, t } = await unlockHeld(PLAN_ON);
+  assert.equal(t.vaultNote(), NO_PLAN);
+  okFetch(c);
+  await t.checkKey(AI, "ok");
+  assert.equal(t.vaultNote(), "");
+});
+
+test("polish: credits turning off mid-interview keep the key and hold nothing", async () => {
+  const { c, t } = await unlockedOn();
+  c.view = "interview";
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  assert.equal(t.Key.get().provider, "gadgetcraft");
+  assert.equal(t.VAULT.heldAi, null);
+  assert.equal(t.vaultNote(), "");
+});
