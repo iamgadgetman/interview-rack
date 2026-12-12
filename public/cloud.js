@@ -399,6 +399,12 @@ function gcSetMe(me) {
 }
 // Stops using GadgetCraft credits in this tab (a key from another provider stays). Returns the key it dropped, if any.
 function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; return k; } return null; }
+// Why the unlocked saved keys hold GadgetCraft back, in vaultApply's order (no plan first); "" when nothing is held.
+function vaultHeldNote() {
+  if (!VAULT.heldAi || !VAULT.key) return "";
+  const me = GC.me;
+  return !(me && me !== GC_UNKNOWN && me.tier) ? VAULT_COPY.noPlan : !gcProviderOn() ? GC_PROVIDER_OFF : "";
+}
 // Clears the Saved keys note only when it explains a held GadgetCraft choice; other notes stay.
 function vaultHeldNoteClear() { if (VAULT_NOTE === VAULT_COPY.noPlan || VAULT_NOTE === GC_PROVIDER_OFF) VAULT_NOTE = ""; }
 // Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
@@ -549,7 +555,10 @@ async function vaultDelete() {
     else if (r.status === 401) vaultSignedOut();
     else VAULT_NOTE = VAULT_COPY.unreachable;
   } catch (e) { VAULT_NOTE = VAULT_COPY.unreachable; }
-  finally { VAULT.busy = false; vaultRender(); }
+  finally {   // a save asked for meanwhile (Forget key, Stop using GadgetCraft) runs now if the saved keys are still there
+    VAULT.busy = false; vaultRender();
+    if (VAULT.again) { VAULT.again = false; vaultSave(); }
+  }
 }
 function vaultCard() {
   if (!vaultOn()) return "";
@@ -571,7 +580,7 @@ function vaultCard() {
       <button class="gc-btn btn" data-act="c-vault-cancel" ${busy}>Cancel</button></div>`;
   else body = `<p class="note">${esc(VAULT_COPY.none)}</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-start" ${busy}>Save my keys to my account</button></div>`;
-  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(VAULT_NOTE)}</p>${syncCardHtml()}</section>`;
+  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(VAULT_NOTE || vaultHeldNote())}</p>${syncCardHtml()}</section>`;
 }
 // Reads a passphrase field and empties it straight away.
 function takeField(id) { const f = $("#" + id); if (!f) return ""; const v = f.value; f.value = ""; return v; }
@@ -794,7 +803,8 @@ function viewIntake() {
         <input id="c-quick" class="gc-input" list="c-models" value="${esc(INTAKE.quick || "")}" placeholder="${esc(P.quick || "same as main")}"></div>
       <datalist id="c-models"></datalist></details>
     <div class="row" style="margin-top:10px"><button class="gc-btn gc-btn--primary btn pri" data-act="c-key-save" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use this key"}</button>
-      ${k ? '<button class="gc-btn btn" data-act="c-key-clear">Forget key</button>' : ""}<span class="note" id="c-key-note"></span></div>
+      ${k ? '<button class="gc-btn btn" data-act="c-key-clear">Forget key</button>'
+        : VAULT.heldAi && VAULT.key ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}<span class="note" id="c-key-note"></span></div>
     <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>`}
   </section>
   ${speechCard()}
