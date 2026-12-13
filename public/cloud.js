@@ -386,28 +386,25 @@ function gcSetMe(me) {
   // With the saved keys unlocked, the dropped choice is held, so a later save keeps it and it returns when credits do.
   if (me && me !== GC_UNKNOWN && !gcProviderOn() && view === "intake") {
     const dropped = gcDropKey();
-    if (dropped && VAULT.key) { VAULT.heldAi = dropped; if (!VAULT_NOTE || VAULT_NOTE === VAULT_COPY.noPlan) VAULT_NOTE = GC_PROVIDER_OFF; }   // an unrelated note stays
+    if (dropped && VAULT.key) VAULT.heldAi = dropped;   // the card says why (vaultHeldNote); an unrelated note stays
   }
   // Credits back on: the GadgetCraft choice the unlocked vault held back goes into use, unless another key is in use.
   const held = VAULT.heldAi;
   if (held && VAULT.key && PROVIDERS[held.provider] && PROVIDERS[held.provider].account && me && me !== GC_UNKNOWN && me.tier && gcProviderOn()
-    && !Key.get() && view === "intake") { VAULT.heldAi = null; vaultHeldNoteClear(); Key.set(held); useKey(held); }
-  // Still held: its note gives the current reason, in vaultApply's order (no plan first). Other notes stay.
-  if (VAULT.heldAi && me && me !== GC_UNKNOWN && (VAULT_NOTE === VAULT_COPY.noPlan || VAULT_NOTE === GC_PROVIDER_OFF)) {
-    if (!me.tier) VAULT_NOTE = VAULT_COPY.noPlan; else if (!gcProviderOn()) VAULT_NOTE = GC_PROVIDER_OFF;
-  }
+    && !Key.get() && view === "intake") { VAULT.heldAi = null; Key.set(held); useKey(held); }
 }
 // Stops using GadgetCraft credits in this tab (a key from another provider stays). Returns the key it dropped, if any.
 function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; return k; } return null; }
 // Why the unlocked saved keys hold GadgetCraft back, in vaultApply's order (no plan first). "" when nothing is held,
 // the saved keys aren't unlocked, another key is in use (a save writes that key over the held one), or nothing stops it.
+// Worked out each time the card is drawn and never stored, so it can't go stale as the plan, switch or key changes.
 function vaultHeldNote() {
   if (!VAULT.heldAi || !VAULT.key || Key.get()) return "";
   const me = GC.me;
   return !(me && me !== GC_UNKNOWN && me.tier) ? VAULT_COPY.noPlan : !gcProviderOn() ? GC_PROVIDER_OFF : "";
 }
-// Clears the Saved keys note only when it explains a held GadgetCraft choice; other notes stay.
-function vaultHeldNoteClear() { if (VAULT_NOTE === VAULT_COPY.noPlan || VAULT_NOTE === GC_PROVIDER_OFF) VAULT_NOTE = ""; }
+// What the Saved keys card says: a one-off note (couldn't reach, conflict...) first, else why a choice is held.
+const vaultNoteShown = () => VAULT_NOTE || vaultHeldNote();
 // Re-reads /v1/me before a write that could land on the wrong account: the cookie is shared, so another tab
 // may have signed in as someone else. True when the same account is still signed in (or GadgetCraft can't say).
 async function gcStill(who) {
@@ -424,8 +421,11 @@ function vaultApply(obj) {
   const ai = obj && obj.ai, sp = obj && obj.speech;
   VAULT.heldAi = null;
   if (ai && PROVIDERS[ai.provider]) {
-    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier)) { VAULT.heldAi = ai; VAULT_NOTE = VAULT_COPY.noPlan; if (view === "intake") gcDropKey(); }   // credits need a plan; kept in the vault
-    else if (PROVIDERS[ai.provider].account && !gcProviderOn()) { VAULT.heldAi = ai; VAULT_NOTE = GC_PROVIDER_OFF; if (view === "intake") gcDropKey(); }   // credits switched off; kept in the vault
+    // Held back (kept in the vault): credits need a plan, and can be switched off. The card gives the reason, so an
+    // earlier one-off note goes.
+    if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier && gcProviderOn())) {
+      VAULT.heldAi = ai; VAULT_NOTE = ""; if (view === "intake") gcDropKey();
+    }
     else { Key.set(ai); useKey(ai); }
   }
   if (sp && SPEECH[sp.provider] && sp.key) { SpeechKey.set(sp); SPROV = sp.provider; useSpeechKey(true); }
@@ -582,7 +582,7 @@ function vaultCard() {
       <button class="gc-btn btn" data-act="c-vault-cancel" ${busy}>Cancel</button></div>`;
   else body = `<p class="note">${esc(VAULT_COPY.none)}</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-vault-start" ${busy}>Save my keys to my account</button></div>`;
-  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(VAULT_NOTE || vaultHeldNote())}</p>${syncCardHtml()}</section>`;
+  return `<section class="gc-card card"><h2>Saved keys</h2>${body}<p class="note" id="c-vault-note">${esc(vaultNoteShown())}</p>${syncCardHtml()}</section>`;
 }
 // Reads a passphrase field and empties it straight away.
 function takeField(id) { const f = $("#" + id); if (!f) return ""; const v = f.value; f.value = ""; return v; }
@@ -1125,7 +1125,7 @@ document.addEventListener("click", ev => {
   const el = ev.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
-  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; vaultHeldNoteClear(); render(); vaultSave(); }
+  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; render(); vaultSave(); }
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
@@ -1189,7 +1189,7 @@ async function saveKey() {
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
   const prev = Key.get(); Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; vaultHeldNoteClear(); banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;

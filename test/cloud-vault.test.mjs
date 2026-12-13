@@ -52,7 +52,7 @@ function loadUI(api, cfg = { gcApi: "https://api.example" }) {
   vm.createContext(ctx);
   for (const f of ["vault.js", "cloud.js"]) vm.runInContext(fs.readFileSync(new URL("../public/" + f, import.meta.url), "utf8"), ctx);
   vm.runInContext(";globalThis.__t = {Key, SpeechKey, GC, VAULT, INTAKE, viewIntake, cloudBoot, gcSignOut, gcConfirm, checkKey, saveSpeechKey," +
-    " vaultLoad, vaultSetup, vaultUnlock, vaultSave, vaultLock, vaultDelete, vaultForget, vaultDerive, vaultSeal, vaultSalt, b64, vaultNote: () => VAULT_NOTE};", ctx);
+    " vaultLoad, vaultSetup, vaultUnlock, vaultSave, vaultLock, vaultDelete, vaultForget, vaultDerive, vaultSeal, vaultSalt, b64, vaultNote: () => VAULT_NOTE, vaultNoteShown};", ctx);
   ctx.el = el; ctx.__api = api.fetch;
   return ctx;
 }
@@ -63,6 +63,7 @@ const AI = { provider: "anthropic", key: "test-not-a-key" };
 const WRONG = "That passphrase doesn't open your saved keys.";
 const CONFLICT = "Your saved keys were changed on another device, so this tab now uses those.";
 const UNREACHABLE = "Couldn't reach GadgetCraft. The keys in this tab still work.";
+const VAULT_COPY_CONFLICT = "Your saved keys were changed on another device, so this tab now uses those.";
 
 // Signs the tab in as api.who the way a fresh tab would: /v1/me, then the vault check.
 async function signIn(c) {
@@ -458,7 +459,7 @@ test("M-6: unlocking a vault that holds the GadgetCraft provider needs a plan", 
   assert.equal(await t.vaultUnlock(PASS), true);
   assert.notEqual(t.Key.get() && t.Key.get().provider, "gadgetcraft");
   assert.deepEqual(plain(t.SpeechKey.get()), speech, "the speech key still applies");
-  assert.equal(t.vaultNote(), NO_PLAN);
+  assert.equal(t.vaultNoteShown(), NO_PLAN);
 
   const api2 = fakeApi(), c2 = loadUI(api2), t2 = c2.__t;
   await serverVault(c2, api2, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
@@ -502,7 +503,7 @@ test("unlocking a vault that holds the GadgetCraft provider while the account's 
   t.GC.me.tier = "lite";   // a plan, but features.gadgetcraft_provider is not true
   assert.equal(await t.vaultUnlock(PASS), true);
   assert.notEqual(t.Key.get() && t.Key.get().provider, "gadgetcraft");
-  assert.equal(t.vaultNote(), "GadgetCraft credits aren't available right now.");
+  assert.equal(t.vaultNoteShown(), "GadgetCraft credits aren't available right now.");
 });
 
 // ---- saved keys follow the GadgetCraft switch both ways ----
@@ -522,14 +523,14 @@ async function unlockHeld(me = {}, view = "intake") {
 test("unlocking with the switch off clears GadgetCraft already in use in this tab", async () => {
   const { c, t } = await unlockHeld({ tier: "lite" });   // a plan, but gadgetcraft_provider is not true
   assert.equal(t.Key.get(), null); assert.equal(c.SAMPLE, null); assert.equal(c.CFG.aiName, "the AI");
-  assert.equal(t.vaultNote(), SWITCH_OFF);
+  assert.equal(t.vaultNoteShown(), SWITCH_OFF);
   assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
 });
 
 test("unlocking without a plan also clears GadgetCraft already in use", async () => {
   const { c, t } = await unlockHeld();
   assert.equal(t.Key.get(), null); assert.equal(c.SAMPLE, null);
-  assert.equal(t.vaultNote(), NO_PLAN);
+  assert.equal(t.vaultNoteShown(), NO_PLAN);
 });
 
 test("an unlock outside the Your job tab leaves the running interview's key alone", async () => {
@@ -636,14 +637,14 @@ const GC_OFF_ME = { ...GC_ON, features: { vault: true, gadgetcraft_provider: fal
 
 test("minor: Forget key clears the not-available and no-plan notes", async () => {
   let { c, t } = await unlockHeld({ tier: "lite" });
-  assert.equal(t.vaultNote(), SWITCH_OFF);
+  assert.equal(t.vaultNoteShown(), SWITCH_OFF);
   click(c, "c-key-clear");
-  assert.equal(t.vaultNote(), "", "not available");
+  assert.equal(t.vaultNoteShown(), "", "not available");
 
   ({ c, t } = await unlockHeld());
-  assert.equal(t.vaultNote(), NO_PLAN);
+  assert.equal(t.vaultNoteShown(), NO_PLAN);
   click(c, "c-key-clear");
-  assert.equal(t.vaultNote(), "", "no plan");
+  assert.equal(t.vaultNoteShown(), "", "no plan");
 });
 
 test("minor: a key that passes its check clears the not-available note", async () => {
@@ -651,7 +652,7 @@ test("minor: a key that passes its check clears the not-available note", async (
   c.fetch = async (url, init) => new URL(url).hostname === "api.anthropic.com"
     ? { status: 200, ok: true, json: async () => ({ content: [{ type: "text", text: "{\"ok\":true}" }] }) } : c.__api(url, init);
   await t.checkKey(AI, "ok");
-  assert.equal(t.vaultNote(), "");
+  assert.equal(t.vaultNoteShown(), "");
 });
 
 test("minor: putting the held choice back into use keeps an unrelated note", async () => {
@@ -659,7 +660,7 @@ test("minor: putting the held choice back into use keeps an unrelated note", asy
   setNote(c, UNREACHABLE);
   vm.runInContext("gcSetMe", c)({ ...GC_ON });
   assert.equal(t.Key.get().provider, "gadgetcraft");
-  assert.equal(t.vaultNote(), UNREACHABLE);
+  assert.equal(t.vaultNoteShown(), UNREACHABLE);
 });
 
 // Saved keys holding GadgetCraft, unlocked while credits are on, so GadgetCraft is in use.
@@ -679,7 +680,7 @@ test("minor: credits turning off while saved keys are unlocked hold the GadgetCr
   vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
   assert.equal(t.Key.get(), null);
   assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
-  assert.equal(t.vaultNote(), SWITCH_OFF);
+  assert.equal(t.vaultNoteShown(), SWITCH_OFF);
   t.SpeechKey.set({ provider: "groq", key: "k2" });
   await t.vaultSave();
   const opened = await vm.runInContext("vaultOpen", c)(t.VAULT.key, api.vaults.A.blob);
@@ -687,7 +688,7 @@ test("minor: credits turning off while saved keys are unlocked hold the GadgetCr
   vm.runInContext("gcSetMe", c)({ ...GC_ON });
   assert.equal(t.Key.get().provider, "gadgetcraft", "back in use when credits return");
   assert.equal(t.VAULT.heldAi, null);
-  assert.equal(t.vaultNote(), "");
+  assert.equal(t.vaultNoteShown(), "");
 });
 
 test("minor: credits turning off while saved keys are locked hold nothing", async () => {
@@ -696,26 +697,26 @@ test("minor: credits turning off while saved keys are locked hold nothing", asyn
   vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
   assert.equal(t.Key.get(), null);
   assert.equal(t.VAULT.heldAi, null);
-  assert.equal(t.vaultNote(), "");
+  assert.equal(t.vaultNoteShown(), "");
 });
 
 test("review: a held choice's note follows the real reason (no plan beats a stale not-available)", async () => {
   let { c, t } = await unlockedOn();
   vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
-  assert.equal(t.vaultNote(), SWITCH_OFF);
+  assert.equal(t.vaultNoteShown(), SWITCH_OFF);
   vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });   // credits back, plan gone
   assert.deepEqual(plain(t.VAULT.heldAi), { provider: "gadgetcraft" });
-  assert.equal(t.vaultNote(), NO_PLAN, "credits on, no plan");
+  assert.equal(t.vaultNoteShown(), NO_PLAN, "credits on, no plan");
 
   ({ c, t } = await unlockedOn());
   vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME, tier: null });   // off and no plan: same wording as an unlock
-  assert.equal(t.vaultNote(), NO_PLAN, "off and no plan");
+  assert.equal(t.vaultNoteShown(), NO_PLAN, "off and no plan");
 
   ({ c, t } = await unlockedOn());
   vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
   setNote(c, UNREACHABLE);
   vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });
-  assert.equal(t.vaultNote(), UNREACHABLE, "an unrelated note stays");
+  assert.equal(t.vaultNoteShown(), UNREACHABLE, "an unrelated note stays");
 });
 
 // ---- polish: the last deferred minors ----
@@ -750,7 +751,7 @@ test("polish: a held GadgetCraft choice can be dropped with Stop using GadgetCra
 test("polish: the no-plan card offers Stop using GadgetCraft only while a choice is held", async () => {
   const { t } = await unlockHeld(PLAN_ON);
   t.INTAKE.provider = "gadgetcraft";
-  assert.equal(t.vaultNote(), NO_PLAN);
+  assert.equal(t.vaultNoteShown(), NO_PLAN);
   assert.match(view(t), STOP_BTN);
   t.VAULT.heldAi = null;
   assert.doesNotMatch(view(t), STOP_BTN);
@@ -758,10 +759,10 @@ test("polish: the no-plan card offers Stop using GadgetCraft only while a choice
 
 test("polish: a key that passes its check clears the no-plan note", async () => {
   const { c, t } = await unlockHeld(PLAN_ON);
-  assert.equal(t.vaultNote(), NO_PLAN);
+  assert.equal(t.vaultNoteShown(), NO_PLAN);
   okFetch(c);
   await t.checkKey(AI, "ok");
-  assert.equal(t.vaultNote(), "");
+  assert.equal(t.vaultNoteShown(), "");
 });
 
 test("polish: credits turning off mid-interview keep the key and hold nothing", async () => {
@@ -842,4 +843,62 @@ test("minors2: a held choice can be dropped while the provider dropdown is not o
   t.Key.set(AI);
   assert.doesNotMatch(view(t), STOP_BTN, "another key in use: Forget key covers it");
   assert.match(view(t), />Forget key</);
+});
+
+// ---- minors3: the held reason is worked out when the card is drawn, never stored ----
+// The saved keys hold GadgetCraft while this tab already uses an Anthropic key; `me` changes what /v1/me said first.
+async function unlockHeldBesideKey(me = {}) {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  await serverVault(c, api, "A", { v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  await signIn(c);
+  Object.assign(t.GC.me, me);
+  t.Key.set(AI); c.view = "intake";
+  assert.equal(await t.vaultUnlock(PASS), true);
+  return { c, t };
+}
+
+test("minors3: no stale held reason when the unlock finds another key already in use", async () => {
+  let { t } = await unlockHeldBesideKey();   // no plan
+  assert.equal(t.Key.get().provider, "anthropic", "the key in use stays");
+  assert.ok(t.VAULT.heldAi);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "no plan: nothing to say, the Anthropic key is in use");
+
+  ({ t } = await unlockHeldBesideKey({ tier: "lite" }));   // a plan, credits off
+  assert.ok(t.VAULT.heldAi);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "credits off: nothing to say either");
+});
+
+test("minors3: the held reason drops once another key goes into use, and returns when it is cleared", async () => {
+  const { c, t } = await unlockHeld();   // no plan, GadgetCraft dropped
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
+  t.Key.set(AI);   // in use without the check (as an import or another tab would)
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "another key in use");
+  t.Key.clear();
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)), "back when nothing else is in use");
+  setNote(c, UNREACHABLE);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(UNREACHABLE)), "a one-off note still comes first");
+});
+
+test("minors3: an unlock that holds GadgetCraft replaces an earlier one-off note with the reason", async () => {
+  const { c, t } = await unlockHeld();
+  setNote(c, VAULT_COPY_CONFLICT);
+  vm.runInContext("vaultApply", c)({ v: 1, ai: { provider: "gadgetcraft" }, speech: null });   // as a conflict reload does
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
+});
+
+test("minors3: no plan beats credits off, on unlock and on the card", async () => {
+  const { t } = await unlockHeld({ tier: null, features: { vault: true, gadgetcraft_provider: false } });
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
+});
+
+test("minors3: with the saved keys locked, no held reason and no Stop button on any card", async () => {
+  const { c, t } = await unlockHeld(PLAN_ON);
+  setNote(c, "");
+  Object.assign(t.VAULT, { key: null, state: "locked" });   // heldAi stays, as after a replace on another device
+  assert.ok(t.VAULT.heldAi);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "no held reason");
+  t.INTAKE.provider = "anthropic";
+  assert.doesNotMatch(view(t), STOP_BTN, "Anthropic card");
+  t.INTAKE.provider = "gadgetcraft";
+  assert.doesNotMatch(view(t), STOP_BTN, "GadgetCraft card");
 });
