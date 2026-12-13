@@ -786,3 +786,60 @@ test("review: no Stop button for a held choice once the saved keys are locked, r
   vm.runInContext("gcSetMe", c)({ ...GC_ON, tier: null });   // the no-plan card too
   assert.doesNotMatch(view(t), STOP_BTN, "no-plan card");
 });
+
+// ---- minors2: the deferred minors from the polish review ----
+test("minors2: Stop clicked while a delete of the saved keys fails is still saved", async () => {
+  const { api, c, t } = await unlockedOn();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  let release; const gate = new Promise(r => { release = r; });
+  c.fetch = async (url, init = {}) => init.method === "DELETE" ? (await gate, { status: 500, ok: false, json: async () => ({}) }) : c.__api(url, init);
+  const del = t.vaultDelete();
+  assert.equal(t.VAULT.busy, true);
+  const before = api.puts().length;
+  click(c, "c-key-clear");
+  assert.equal(t.VAULT.heldAi, null);
+  release(); await del;
+  assert.equal(t.VAULT.state, "open", "the failed delete leaves the saved keys unlocked");
+  assert.ok(await waitFor(() => api.puts().length > before && !t.VAULT.busy), "the click's save ran after the delete");
+  const opened = await vm.runInContext("vaultOpen", c)(t.VAULT.key, api.vaults.A.blob);
+  assert.equal(opened.ai, null);
+  assert.equal(t.vaultNote(), UNREACHABLE, "the failed delete still says so after the save");
+});
+
+const VAULT_NOTE_HTML = s => `id="c-vault-note">${s}<`;
+test("minors2: a held choice keeps its reason after an unrelated note clears", async () => {
+  let { c, t } = await unlockedOn();
+  vm.runInContext("gcSetMe", c)({ ...GC_OFF_ME });
+  setNote(c, UNREACHABLE);
+  await t.vaultSave();   // a save that works clears "Couldn't reach GadgetCraft"
+  assert.equal(t.vaultNote(), "");
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(SWITCH_OFF)), "not available");
+
+  ({ c, t } = await unlockHeld(PLAN_ON));
+  setNote(c, "");
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)), "no plan");
+  t.VAULT.heldAi = null;
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "nothing held, no note");
+});
+
+test("review: no held reason while another key is in use (a save writes that key over the held choice)", async () => {
+  const { c, t } = await unlockHeld(PLAN_ON);
+  t.Key.set(AI);
+  setNote(c, "");
+  assert.ok(t.VAULT.heldAi);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")));
+});
+
+test("minors2: a held choice can be dropped while the provider dropdown is not on GadgetCraft", async () => {
+  const { c, t } = await unlockHeld(PLAN_ON);
+  t.INTAKE.provider = "anthropic";
+  assert.equal(t.Key.get(), null);
+  assert.match(view(t), STOP_BTN, "offered on the Anthropic card");
+  click(c, "c-key-clear");
+  assert.equal(t.VAULT.heldAi, null);
+  assert.ok(await waitFor(() => !t.VAULT.busy));
+  t.VAULT.heldAi = { provider: "gadgetcraft" };
+  t.Key.set(AI);
+  assert.doesNotMatch(view(t), STOP_BTN, "another key in use: Forget key covers it");
+  assert.match(view(t), />Forget key</);
+});
