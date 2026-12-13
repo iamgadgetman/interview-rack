@@ -63,7 +63,6 @@ const AI = { provider: "anthropic", key: "test-not-a-key" };
 const WRONG = "That passphrase doesn't open your saved keys.";
 const CONFLICT = "Your saved keys were changed on another device, so this tab now uses those.";
 const UNREACHABLE = "Couldn't reach GadgetCraft. The keys in this tab still work.";
-const VAULT_COPY_CONFLICT = "Your saved keys were changed on another device, so this tab now uses those.";
 
 // Signs the tab in as api.who the way a fresh tab would: /v1/me, then the vault check.
 async function signIn(c) {
@@ -881,7 +880,7 @@ test("minors3: the held reason drops once another key goes into use, and returns
 
 test("minors3: an unlock that holds GadgetCraft replaces an earlier one-off note with the reason", async () => {
   const { c, t } = await unlockHeld();
-  setNote(c, VAULT_COPY_CONFLICT);
+  setNote(c, CONFLICT);
   vm.runInContext("vaultApply", c)({ v: 1, ai: { provider: "gadgetcraft" }, speech: null });   // as a conflict reload does
   assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
 });
@@ -901,4 +900,20 @@ test("minors3: with the saved keys locked, no held reason and no Stop button on 
   assert.doesNotMatch(view(t), STOP_BTN, "Anthropic card");
   t.INTAKE.provider = "gadgetcraft";
   assert.doesNotMatch(view(t), STOP_BTN, "GadgetCraft card");
+});
+
+test("review: a conflict reload that holds GadgetCraft beside a key in use keeps the conflict note", async () => {
+  const { c, t } = await unlockHeldBesideKey();   // no plan, Anthropic in use
+  setNote(c, CONFLICT);
+  vm.runInContext("vaultApply", c)({ v: 1, ai: { provider: "gadgetcraft" }, speech: null });   // as vaultAdopt does after a 409
+  assert.equal(t.Key.get().provider, "anthropic");
+  assert.equal(t.vaultNoteShown(), CONFLICT, "nothing replaces it, so it stays");
+});
+
+test("review: a GadgetCraft key still in use after a mid-interview unlock keeps its held reason", async () => {
+  const { c, t } = await unlockHeld({}, "interview");   // no plan; the running interview keeps the key
+  assert.equal(t.Key.get().provider, "gadgetcraft");
+  c.view = "intake";
+  assert.equal(t.vaultNoteShown(), NO_PLAN);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
 });

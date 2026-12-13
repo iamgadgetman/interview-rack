@@ -396,10 +396,12 @@ function gcSetMe(me) {
 // Stops using GadgetCraft credits in this tab (a key from another provider stays). Returns the key it dropped, if any.
 function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; return k; } return null; }
 // Why the unlocked saved keys hold GadgetCraft back, in vaultApply's order (no plan first). "" when nothing is held,
-// the saved keys aren't unlocked, another key is in use (a save writes that key over the held one), or nothing stops it.
+// the saved keys aren't unlocked, another provider's key is in use (a save writes that key over the held one), or
+// nothing stops it. A GadgetCraft key a running interview kept still gets its reason.
 // Worked out each time the card is drawn and never stored, so it can't go stale as the plan, switch or key changes.
 function vaultHeldNote() {
-  if (!VAULT.heldAi || !VAULT.key || Key.get()) return "";
+  const k = Key.get();
+  if (!VAULT.heldAi || !VAULT.key || (k && !(PROVIDERS[k.provider] && PROVIDERS[k.provider].account))) return "";
   const me = GC.me;
   return !(me && me !== GC_UNKNOWN && me.tier) ? VAULT_COPY.noPlan : !gcProviderOn() ? GC_PROVIDER_OFF : "";
 }
@@ -421,10 +423,10 @@ function vaultApply(obj) {
   const ai = obj && obj.ai, sp = obj && obj.speech;
   VAULT.heldAi = null;
   if (ai && PROVIDERS[ai.provider]) {
-    // Held back (kept in the vault): credits need a plan, and can be switched off. The card gives the reason, so an
-    // earlier one-off note goes.
+    // Held back (kept in the vault): credits need a plan, and can be switched off. When the card has a reason to give,
+    // it replaces an earlier one-off note; with another key in use there is none, so that note (a conflict, say) stays.
     if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier && gcProviderOn())) {
-      VAULT.heldAi = ai; VAULT_NOTE = ""; if (view === "intake") gcDropKey();
+      VAULT.heldAi = ai; if (view === "intake") gcDropKey(); if (vaultHeldNote()) VAULT_NOTE = "";
     }
     else { Key.set(ai); useKey(ai); }
   }
