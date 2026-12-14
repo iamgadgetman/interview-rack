@@ -957,3 +957,29 @@ test("keycheck: checking a key beside another key in use still shows no held rea
   release(false); await p;
   assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "after it fails");
 });
+
+test("review: during a check the key card still shows the key in use before it, and Stop can't wipe the held choice", async () => {
+  const { c, t } = await unlockHeld();   // no plan: GadgetCraft held, nothing in use
+  const release = gatedFetch(c);
+  t.INTAKE.provider = "anthropic";
+  const p = t.checkKey(AI, "ok");
+  const v = view(t);
+  assert.match(v, /needed for the interview/, "the candidate isn't in use yet");
+  assert.doesNotMatch(v, />Forget key</);
+  assert.match(v, /data-act="c-key-clear" disabled>Stop using GadgetCraft</, "shown, but not while checking");
+  click(c, "c-key-clear");
+  assert.ok(t.VAULT.heldAi, "a click mid-check holds nothing back");
+  release(false); await p;
+  assert.ok(t.VAULT.heldAi);
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
+});
+
+test("review: a conflict reload during a check keeps its note", async () => {
+  const { c, t } = await unlockHeld();
+  const release = gatedFetch(c);
+  const p = t.checkKey(AI, "ok");
+  setNote(c, CONFLICT);
+  vm.runInContext("vaultApply", c)({ v: 1, ai: { provider: "gadgetcraft" }, speech: null });
+  release(true); await p;
+  assert.equal(t.vaultNoteShown(), CONFLICT);
+});
