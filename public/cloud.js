@@ -1192,6 +1192,7 @@ async function saveKey() {
 }
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
+  if (keyBusy) return;   // one check at a time: the buttons are disabled, this covers any other way in
   const prev = Key.get(); keyPrev = prev; Key.set(k); keyBusy = true; render();
   try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
