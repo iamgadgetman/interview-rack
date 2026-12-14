@@ -242,7 +242,9 @@ async function saveSpeechKey() {
 /* ---------- intake: the job listing and resume the interview is built from ---------- */
 let INTAKE = {listing: "", provider: "anthropic", model: "", quick: ""};
 let DRAFT = null;          // generated pack waiting for review
-let buildBusy = false, keyBusy = false;
+let buildBusy = false, keyBusy = false, keyPrev = null;   // keyPrev: the key in use before a check (checkKey)
+// The key in use: while a new one is being checked it isn't yet, so the cards keep showing the one before it.
+const keyInUse = () => keyBusy ? keyPrev : Key.get();
 const saveIntakeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("intake", INTAKE), 500); }; })();
 const saveResumeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("resume", {text: RESUME, ts: Date.now()}), 500); }; })();
 
@@ -400,7 +402,7 @@ function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft
 // nothing stops it. A GadgetCraft key a running interview kept still gets its reason.
 // Worked out each time the card is drawn and never stored, so it can't go stale as the plan, switch or key changes.
 function vaultHeldNote() {
-  const k = Key.get();
+  const k = keyInUse();
   if (!VAULT.heldAi || !VAULT.key || (k && !(PROVIDERS[k.provider] && PROVIDERS[k.provider].account))) return "";
   const me = GC.me;
   return !(me && me !== GC_UNKNOWN && me.tier) ? VAULT_COPY.noPlan : !gcProviderOn() ? GC_PROVIDER_OFF : "";
@@ -426,7 +428,7 @@ function vaultApply(obj) {
     // Held back (kept in the vault): credits need a plan, and can be switched off. When the card has a reason to give,
     // it replaces an earlier one-off note; with another key in use there is none, so that note (a conflict, say) stays.
     if (PROVIDERS[ai.provider].account && !(GC.me && GC.me !== GC_UNKNOWN && GC.me.tier && gcProviderOn())) {
-      VAULT.heldAi = ai; if (view === "intake") gcDropKey(); if (vaultHeldNote()) VAULT_NOTE = "";
+      VAULT.heldAi = ai; if (view === "intake") gcDropKey(); if (!keyBusy && vaultHeldNote()) VAULT_NOTE = "";   // mid-check, a one-off note stays
     }
     else { Key.set(ai); useKey(ai); }
   }
@@ -793,7 +795,7 @@ function syncOnDel(id) {
 if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("online", () => syncFlush());
 
 function viewIntake() {
-  const k = Key.get(), prov = cardProv(), P = PROVIDERS[prov], acct = !!P.account;
+  const k = keyInUse(), prov = cardProv(), P = PROVIDERS[prov], acct = !!P.account;
   return `<div class="cols"><div>
   <section class="gc-card card"><h2>${acct ? "Your AI" : "Your AI key"} <small>${k && k.provider === prov ? "in use for this tab" : "needed for the interview"}</small></h2>
     <div class="field"><label for="c-prov">Provider</label>
@@ -807,8 +809,8 @@ function viewIntake() {
         <input id="c-quick" class="gc-input" list="c-models" value="${esc(INTAKE.quick || "")}" placeholder="${esc(P.quick || "same as main")}"></div>
       <datalist id="c-models"></datalist></details>
     <div class="row" style="margin-top:10px"><button class="gc-btn gc-btn--primary btn pri" data-act="c-key-save" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use this key"}</button>
-      ${k ? '<button class="gc-btn btn" data-act="c-key-clear">Forget key</button>'
-        : VAULT.heldAi && VAULT.key ? '<button class="gc-btn btn" data-act="c-key-clear">Stop using GadgetCraft</button>' : ""}<span class="note" id="c-key-note"></span></div>
+      ${k ? `<button class="gc-btn btn" data-act="c-key-clear"${keyBusy ? " disabled" : ""}>Forget key</button>`
+        : VAULT.heldAi && VAULT.key ? `<button class="gc-btn btn" data-act="c-key-clear"${keyBusy ? " disabled" : ""}>Stop using GadgetCraft</button>` : ""}<span class="note" id="c-key-note"></span></div>
     <p class="note">Your browser sends the key straight to ${esc(P.name.replace(/ \(.*\)$/, ""))}. It never reaches this site's server. It lasts until you close this tab, and is never saved on the device, even with Remember on. Calls are billed to your account.</p>`}
   </section>
   ${speechCard()}
@@ -1127,7 +1129,7 @@ document.addEventListener("click", ev => {
   const el = ev.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
   if (a === "c-key-save") saveKey();
-  else if (a === "c-key-clear") { Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; render(); vaultSave(); }
+  else if (a === "c-key-clear") { if (keyBusy) return; Key.clear(); SAMPLE = null; CFG.aiName = "the AI"; VAULT.heldAi = null; render(); vaultSave(); }
   else if (a === "c-gc-start") gcStart();
   else if (a === "c-gc-confirm") gcConfirm();
   else if (a === "c-gc-back") { GC.step = "email"; render(); }
@@ -1190,7 +1192,7 @@ async function saveKey() {
 }
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
-  const prev = Key.get(); Key.set(k); keyBusy = true; render();
+  const prev = Key.get(); keyPrev = prev; Key.set(k); keyBusy = true; render();
   try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
