@@ -242,7 +242,7 @@ async function saveSpeechKey() {
 /* ---------- intake: the job listing and resume the interview is built from ---------- */
 let INTAKE = {listing: "", provider: "anthropic", model: "", quick: ""};
 let DRAFT = null;          // generated pack waiting for review
-let buildBusy = false, keyBusy = false;
+let buildBusy = false, keyBusy = false, keyPrev = null;   // keyPrev: the key in use before a check (checkKey)
 const saveIntakeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("intake", INTAKE), 500); }; })();
 const saveResumeSoon = (() => { let t; return () => { clearTimeout(t); t = setTimeout(() => Store.save("resume", {text: RESUME, ts: Date.now()}), 500); }; })();
 
@@ -400,7 +400,7 @@ function gcDropKey() { const k = Key.get(); if (k && k.provider === "gadgetcraft
 // nothing stops it. A GadgetCraft key a running interview kept still gets its reason.
 // Worked out each time the card is drawn and never stored, so it can't go stale as the plan, switch or key changes.
 function vaultHeldNote() {
-  const k = Key.get();
+  const k = keyBusy ? keyPrev : Key.get();   // a key still being checked isn't in use yet
   if (!VAULT.heldAi || !VAULT.key || (k && !(PROVIDERS[k.provider] && PROVIDERS[k.provider].account))) return "";
   const me = GC.me;
   return !(me && me !== GC_UNKNOWN && me.tier) ? VAULT_COPY.noPlan : !gcProviderOn() ? GC_PROVIDER_OFF : "";
@@ -1190,7 +1190,7 @@ async function saveKey() {
 }
 // Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
-  const prev = Key.get(); Key.set(k); keyBusy = true; render();
+  const prev = Key.get(); keyPrev = prev; Key.set(k); keyBusy = true; render();
   try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }

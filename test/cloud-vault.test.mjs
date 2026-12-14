@@ -917,3 +917,43 @@ test("review: a GadgetCraft key still in use after a mid-interview unlock keeps 
   assert.equal(t.vaultNoteShown(), NO_PLAN);
   assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
 });
+
+// ---- keycheck: the held reason holds still while another key is checked ----
+// Holds the Anthropic check open until release(ok) answers it: ok = the key works, else the check fails.
+const gatedFetch = c => {
+  let release;
+  c.fetch = (url, init) => new URL(url).hostname !== "api.anthropic.com" ? c.__api(url, init)
+    : new Promise(r => { release = ok => r(ok ? { status: 200, ok: true, json: async () => ({ content: [{ type: "text", text: "{\"ok\":true}" }] }) }
+      : { status: 401, ok: false, json: async () => ({ error: { type: "authentication_error", message: "bad key" } }) }); });
+  return ok => release(ok);
+};
+
+test("keycheck: the held reason stays while another key is checked, and after the check fails", async () => {
+  const { c, t } = await unlockHeld();   // no plan: GadgetCraft held, nothing in use
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)));
+  const release = gatedFetch(c);
+  const p = t.checkKey(AI, "ok");
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)), "while the check runs");
+  release(false); await p;
+  assert.equal(t.Key.get(), null, "the failed key is not kept");
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)), "after it fails");
+});
+
+test("keycheck: a check that passes clears the held reason", async () => {
+  const { c, t } = await unlockHeld();
+  const release = gatedFetch(c);
+  const p = t.checkKey(AI, "ok");
+  release(true); await p;
+  assert.equal(t.Key.get().provider, "anthropic");
+  assert.equal(t.VAULT.heldAi, null);
+  assert.equal(t.vaultNoteShown(), "");
+});
+
+test("keycheck: checking a key beside another key in use still shows no held reason", async () => {
+  const { c, t } = await unlockHeldBesideKey();   // Anthropic already in use: nothing to say
+  const release = gatedFetch(c);
+  const p = t.checkKey({ provider: "anthropic", key: "test-not-a-key-2" }, "ok");
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "while the check runs");
+  release(false); await p;
+  assert.ok(view(t).includes(VAULT_NOTE_HTML("")), "after it fails");
+});
