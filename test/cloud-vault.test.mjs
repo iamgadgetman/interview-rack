@@ -983,3 +983,13 @@ test("review: a conflict reload during a check keeps its note", async () => {
   release(true); await p;
   assert.equal(t.vaultNoteShown(), CONFLICT);
 });
+
+test("keycheck: a second check while one is running is ignored", async () => {
+  const { c, t } = await unlockHeld();
+  const release = gatedFetch(c);
+  const first = t.checkKey(AI, "ok");
+  await t.checkKey({ provider: "anthropic", key: "test-not-a-key-2" }, "ok");   // returns at once
+  assert.ok(view(t).includes(VAULT_NOTE_HTML(NO_PLAN)), "the reason still judges by the key before the first check");
+  release(true); await first;
+  assert.equal(t.Key.get().key, AI.key, "the first check's key is the one kept");
+});
