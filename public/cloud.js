@@ -159,15 +159,69 @@ async function cloudSTT(blob) {
 }
 /* ---------- GadgetCraft dictation: with GadgetCraft as the AI, recordings are transcribed on plan credits ---------- */
 const gcSTTOn = () => { const k = Key.get(); return !!(k && k.provider === "gadgetcraft"); };
+// Whisper on Cloudflare can't decode the WebM Chrome's recorder writes (it adds a seek index and cues), but it
+// decodes WAV. So the recording is decoded here and sent as 16 kHz mono WAV, the rate Whisper works at, in pieces
+// short enough for GadgetCraft's 5 MB cap. A browser that can't decode it sends the recording as it is.
+const WAV_RATE = 16000, WAV_PIECE_SECONDS = 90;   // 90 s of 16-bit 16 kHz mono is about 2.9 MB
+// Decodes a recording at WAV_RATE: {rate, channels: [Float32Array, ...]}.
+let AUDIO_DECODE = async blob => {
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Ctx) throw new Error("no audio decoder");
+  const ab = await new Ctx(1, 1, WAV_RATE).decodeAudioData(await blob.arrayBuffer());
+  return {rate: ab.sampleRate, channels: Array.from({length: ab.numberOfChannels}, (_, i) => ab.getChannelData(i))};
+};
+function wavBytes(samples, rate) {
+  const n = samples.length, b = new Uint8Array(44 + n * 2), v = new DataView(b.buffer);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, samples[i])); v.setInt16(44 + i * 2, Math.round(x < 0 ? x * 32768 : x * 32767), true); }
+  return b;
+}
+// Pieces of `secs` seconds; a last piece under 2 s joins the one before it rather than go to Whisper alone.
+function splitSamples(samples, rate, secs) {
+  const step = rate * secs, out = [];
+  for (let i = 0; i < samples.length; i += step) out.push(samples.subarray(i, i + step));
+  if (out.length > 1 && out[out.length - 1].length < 2 * rate) { out.pop(); out[out.length - 1] = samples.subarray((out.length - 1) * step); }
+  return out.length ? out : [samples];
+}
+// The recording as WAV pieces, or null when this browser can't decode it.
+async function wavPieces(blob) {
+  let d;
+  try { d = await AUDIO_DECODE(blob); } catch (e) { return null; }
+  const ch = d.channels, n = ch.length ? ch[0].length : 0, mono = ch.length === 1 ? ch[0] : new Float32Array(n);
+  if (ch.length > 1) for (let i = 0; i < n; i++) { let sum = 0; for (const c of ch) sum += c[i]; mono[i] = sum / ch.length; }
+  return splitSamples(mono, d.rate, WAV_PIECE_SECONDS).map(p => new Blob([wavBytes(p, d.rate)], {type: "audio/wav"}));
+}
 // Sends the recording to GadgetCraft (Whisper on Cloudflare), paid from the account's plan; the sign-in cookie is the credential.
+// Progress per recording, so Retry on a kept recording resumes at the piece that failed.
+const GC_STT_DONE = new WeakMap();
 async function gcSTT(blob) {
+  let st = GC_STT_DONE.get(blob);
+  if (!st) { st = {pieces: (await wavPieces(blob)) || [blob], texts: []}; GC_STT_DONE.set(blob, st); }
+  while (st.texts.length < st.pieces.length) st.texts.push(await gcSTTPiece(st.pieces[st.texts.length]));
+  GC_STT_DONE.delete(blob);
+  return st.texts.filter(Boolean).join(" ");
+}
+// One piece; when GadgetCraft is busy (its per-minute limit), wait as told and try it once more.
+async function gcSTTPiece(p) {
+  try { return await gcSTTOne(p); }
+  catch (e) {
+    if (!e || !(e.wait >= 0)) throw e;
+    await new Promise(r => setTimeout(r, e.wait));
+    return gcSTTOne(p);
+  }
+}
+async function gcSTTOne(blob) {
   let r;
   try { r = await fetch(CFG.gcApi + "/v1/web/transcribe", {method: "POST", headers: {"content-type": blob.type || "audio/webm"}, body: blob, credentials: "include", referrerPolicy: "no-referrer"}); }
   catch (e) { throw {message: "Couldn't reach GadgetCraft to transcribe."}; }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const code = errFromStatus(r.status, j, {account: true});
-    throw {message: r.status === 413 ? "That answer is too long to transcribe in one go."
+    const wait = code === "rate_limited" ? Math.min(60, Math.max(0, Number(r.headers.get("retry-after")) || 5)) * 1000 : undefined;
+    throw {wait, message: r.status === 413 ? "That answer is too long to transcribe in one go."
       : code === "signed_out" ? "You're signed out of GadgetCraft. Sign in again on the Your job tab."
       : code === "no_credits" ? "This month's GadgetCraft credits are used up."
       : code === "needs_plan" ? "GadgetCraft dictation needs a plan."
