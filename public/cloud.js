@@ -157,6 +157,28 @@ async function cloudSTT(blob) {
   if (!r.ok) throw {message: speechErr(r.status)};
   return String(j.text || "");
 }
+/* ---------- GadgetCraft dictation: with GadgetCraft as the AI, recordings are transcribed on plan credits ---------- */
+const gcSTTOn = () => { const k = Key.get(); return !!(k && k.provider === "gadgetcraft"); };
+// Sends the recording to GadgetCraft (Whisper on Cloudflare), paid from the account's plan; the sign-in cookie is the credential.
+async function gcSTT(blob) {
+  let r;
+  try { r = await fetch(CFG.gcApi + "/v1/web/transcribe", {method: "POST", headers: {"content-type": blob.type || "audio/webm"}, body: blob, credentials: "include", referrerPolicy: "no-referrer"}); }
+  catch (e) { throw {message: "Couldn't reach GadgetCraft to transcribe."}; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const code = errFromStatus(r.status, j, {account: true});
+    throw {message: r.status === 413 ? "That answer is too long to transcribe in one go."
+      : code === "signed_out" ? "You're signed out of GadgetCraft. Sign in again on the Your job tab."
+      : code === "no_credits" ? "This month's GadgetCraft credits are used up."
+      : code === "needs_plan" ? "GadgetCraft dictation needs a plan."
+      : code === "provider_off" ? "GadgetCraft dictation isn't available right now."
+      : code === "rate_limited" ? "GadgetCraft is busy. Wait a moment."
+      : "GadgetCraft couldn't transcribe that."};
+  }
+  return String(j.text || "").trim();
+}
+STT_ON = () => CFG.stt || gcSTTOn();
+STT_PICK = () => gcSTTOn() ? gcSTT : STT_SEND;
 /* ---------- the same key voices the interviewer ---------- */
 // Each provider: the model, a starting voice list (id -> name), and the request for one sentence.
 const VOICES = {

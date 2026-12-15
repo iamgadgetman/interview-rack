@@ -90,7 +90,8 @@ function viewRun() {
     <div id="peek"></div></section>
   <section class="gc-card card"><div class="mic"><button id="micbtn" class="micbtn" data-act="mic" aria-label="Toggle dictation" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg></button>
-      <div id="mictext" class="muted" style="flex:1;min-width:200px"></div></div>
+      <div id="mictext" class="muted" style="flex:1;min-width:200px"></div>
+      <button class="gc-btn btn" id="micretry" data-act="mic-retry" hidden>Retry transcription</button></div>
     <textarea class="gc-input" id="ans" placeholder="Your answer appears here as you speak. You can fix transcription errors before you submit." aria-label="Answer transcript"></textarea>
     <div class="row" style="margin-top:10px"><button class="gc-btn gc-btn--primary btn pri big" data-act="submit">Submit answer</button>
       <button class="gc-btn btn" data-act="skip">Skip</button>${fu ? "" : '<button class="gc-btn btn" data-act="peek">Peek at key points</button>'}</div>
@@ -110,6 +111,8 @@ async function submit() {
   if (run !== myRun) return;
   const g = curG(), e = curE();
   e.a = ($("#ans") ? $("#ans").value : "").trim(); e.secs = secs;
+  // The recording didn't transcribe and nothing was typed: stay on this question rather than skip it.
+  if (!e.a && MIC.keeps()) { run.busy = false; if (run.clockStarted && !run.paused) run.clock = true; return; }
   if (!e.a) { if (g.ex.length === 1) g.skipped = true; return run.ending ? finishRun() : nextMain(); }
   if (run.ending) return finishRun();
   if (S.followups > 0 && g.ex.length - 1 < S.followups && SAMPLE) {

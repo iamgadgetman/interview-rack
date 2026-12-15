@@ -66,6 +66,7 @@ document.addEventListener("click", ev => {
     case "peek": { const g = curG(); g.peeked = true; $("#peek").innerHTML = `<div class="peek"><b>A strong answer covers:</b> ${esc(g.k || "No notes for this question.")}</div>`; break; }
     case "mic": if (MIC.on) MIC.stop(); else { if (MIC.state === "blocked" || MIC.state === "network" || MIC.state === "insecure") MIC.state = "idle"; MIC.start(); } break;
     case "submit": submit(); break;
+    case "mic-retry": MIC.retry(); break;
     case "skip": skip(); break;
     case "end": armConfirm(el, "Click again to end", endRun); break;
     case "pool-inc": POOL.excluded = el.checked ? POOL.excluded.filter(x => x !== id) : POOL.excluded.concat(id); savePool(); break;
