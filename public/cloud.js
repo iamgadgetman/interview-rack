@@ -159,8 +159,47 @@ async function cloudSTT(blob) {
 }
 /* ---------- GadgetCraft dictation: with GadgetCraft as the AI, recordings are transcribed on plan credits ---------- */
 const gcSTTOn = () => { const k = Key.get(); return !!(k && k.provider === "gadgetcraft"); };
+// Whisper on Cloudflare can't decode the WebM Chrome's recorder writes (it adds a seek index and cues), but it
+// decodes WAV. So the recording is decoded here and sent as 16 kHz mono WAV, the rate Whisper works at, in pieces
+// short enough for GadgetCraft's 5 MB cap. A browser that can't decode it sends the recording as it is.
+const WAV_RATE = 16000, WAV_PIECE_SECONDS = 90;   // 90 s of 16-bit 16 kHz mono is about 2.9 MB
+// Decodes a recording at WAV_RATE: {rate, channels: [Float32Array, ...]}.
+let AUDIO_DECODE = async blob => {
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Ctx) throw new Error("no audio decoder");
+  const ab = await new Ctx(1, 1, WAV_RATE).decodeAudioData(await blob.arrayBuffer());
+  return {rate: ab.sampleRate, channels: Array.from({length: ab.numberOfChannels}, (_, i) => ab.getChannelData(i))};
+};
+function wavBytes(samples, rate) {
+  const n = samples.length, b = new Uint8Array(44 + n * 2), v = new DataView(b.buffer);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, samples[i])); v.setInt16(44 + i * 2, Math.round(x < 0 ? x * 32768 : x * 32767), true); }
+  return b;
+}
+function splitSamples(samples, rate, secs) {
+  const step = rate * secs, out = [];
+  for (let i = 0; i < samples.length; i += step) out.push(samples.subarray(i, i + step));
+  return out.length ? out : [samples];
+}
+// The recording as WAV pieces, or null when this browser can't decode it.
+async function wavPieces(blob) {
+  let d;
+  try { d = await AUDIO_DECODE(blob); } catch (e) { return null; }
+  const ch = d.channels, n = ch.length ? ch[0].length : 0, mono = ch.length === 1 ? ch[0] : new Float32Array(n);
+  if (ch.length > 1) for (let i = 0; i < n; i++) { let sum = 0; for (const c of ch) sum += c[i]; mono[i] = sum / ch.length; }
+  return splitSamples(mono, d.rate, WAV_PIECE_SECONDS).map(p => new Blob([wavBytes(p, d.rate)], {type: "audio/wav"}));
+}
 // Sends the recording to GadgetCraft (Whisper on Cloudflare), paid from the account's plan; the sign-in cookie is the credential.
 async function gcSTT(blob) {
+  const pieces = (await wavPieces(blob)) || [blob];
+  const texts = [];
+  for (const p of pieces) { const t = await gcSTTOne(p); if (t) texts.push(t); }
+  return texts.join(" ");
+}
+async function gcSTTOne(blob) {
   let r;
   try { r = await fetch(CFG.gcApi + "/v1/web/transcribe", {method: "POST", headers: {"content-type": blob.type || "audio/webm"}, body: blob, credentials: "include", referrerPolicy: "no-referrer"}); }
   catch (e) { throw {message: "Couldn't reach GadgetCraft to transcribe."}; }
