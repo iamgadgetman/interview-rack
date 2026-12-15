@@ -267,3 +267,45 @@ test("live: a recording that starts before the last one has finished stopping ke
   assert.deepEqual(got, ["first"]);
   assert.equal(t.MIC.tap, second, "the new recording's tap is left alone");
 });
+
+// ---------- review: one recording at a time ----------
+function liveRig(c) {
+  const t = c.__c, streams = [], recs = [];
+  c.window.isSecureContext = true; t.setOn(() => true);
+  c.navigator.mediaDevices.getUserMedia = async () => { const s = {stopped: 0, getTracks: () => [{stop: () => s.stopped++}]}; streams.push(s); return s; };
+  c.MediaRecorder = c.window.MediaRecorder = function () { recs.push(this); this.mimeType = "audio/webm"; this.start = () => {}; this.stop = () => { this.fire = () => this.onstop(); }; };
+  c.MediaRecorder.isTypeSupported = () => true;
+  c.document.querySelector = s => (s === "#ans" ? box() : null);
+  return {t, streams, recs};
+}
+const chunk = n => ({data: new Blob([new Uint8Array(n)])});
+
+test("review: two start() calls before the mic opens make one recording, not two", async () => {
+  const c = loadCore(), {t, streams, recs} = liveRig(c);
+  await Promise.all([t.MIC.start(), t.MIC.start()]);   // the TTS callback used to start the mic twice
+  assert.equal(streams.length, 1, "the mic is opened once");
+  assert.equal(recs.length, 1, "one recorder");
+});
+
+test("review: the interviewer finishing a line starts the mic once", () => {
+  const run = src("run.js"), cb = run.match(/TTS\.speak\(say, \(\) => \{([^}]*)\}/);
+  assert.ok(cb, "found the TTS callback");
+  assert.doesNotMatch(cb[1], /MIC\.start\(\)/, "startClock() already starts the mic");
+});
+
+test("review: each recording keeps its own audio, and stopping one never touches the next", async () => {
+  const c = loadCore(), {t, streams, recs} = liveRig(c); const got = [];
+  t.setSend(async blob => { got.push(blob.size); return "x"; });
+  await t.MIC.start(); const A = recs[0];
+  A.ondataavailable(chunk(3000));
+  const done = t.MIC.stopRec(true);                    // A's onstop comes later
+  await t.MIC.start(); const B = recs[1];
+  B.ondataavailable(chunk(5000));
+  A.ondataavailable(chunk(1000));                      // A's last data arrives after B began
+  A.fire(); await done;
+  assert.deepEqual(got, [4000], "A's recording is A's audio only");
+  assert.equal(streams[0].stopped, 1, "A's mic is released");
+  assert.equal(streams[1].stopped, 0, "B's mic keeps running");
+  const done2 = t.MIC.stopRec(true); B.fire(); await done2;
+  assert.deepEqual(got, [4000, 5000], "B's recording is B's audio only");
+});

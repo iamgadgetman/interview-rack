@@ -145,3 +145,25 @@ test("card: picking another provider keeps the 'your old key stays in use' note 
   t.setProv("groq");
   assert.doesNotMatch(t.speechCard(), /stays in use/);
 });
+
+test("review: a capture missing more than a moment of the answer is not used", () => {
+  const t = loadCloud().__t; let now = 0;
+  t.gcOn(true); t.setClock(() => now);
+  const run = (secs, wall) => { const ac = fakeAC(16000); t.setCtx(() => ac); now = 0; const tap = t.gcPcmTap({});
+    for (let k = 0; k < secs; k++) ac.feed(new Float32Array(16000)); now = wall * 1000; return tap.stop(); };
+  assert.equal(run(75, 80), null, "5 s missing from an 80 s answer (the opening sentence)");
+  assert.ok(run(79, 80), "under a second short is just startup");
+});
+
+test("review: a capture whose audio stopped partway through is not used", () => {
+  const t = loadCloud().__t; let now = 0;
+  t.gcOn(true); t.setClock(() => now);
+  const ac = fakeAC(16000); t.setCtx(() => ac);
+  const tap = t.gcPcmTap({});
+  for (let k = 0; k < 5; k++) ac.feed(new Float32Array(16000));
+  ac.state = "suspended"; ac.onstatechange && ac.onstatechange();   // e.g. a phone call interrupts the audio
+  ac.state = "running"; ac.onstatechange && ac.onstatechange();
+  for (let k = 0; k < 5; k++) ac.feed(new Float32Array(16000));
+  now = 10000;
+  assert.equal(tap.stop(), null);
+});

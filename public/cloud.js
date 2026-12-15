@@ -203,8 +203,10 @@ function gcPcmTap(stream) {
     node = ac.createScriptProcessor(4096, 1, 1);   // simple, and in every browser; it only copies samples out
   } catch (e) { try { ac && ac.close(); } catch (_) {} return null; }
   const rate = Math.min(WAV_RATE, ac.sampleRate), step = ac.sampleRate / rate, parts = [], t0 = PCM_CLOCK();
-  let sum = 0, cnt = 0, pos = 0, total = 0;
+  let sum = 0, cnt = 0, pos = 0, total = 0, broke = false, ran = false;
+  ac.onstatechange = () => { if (ac.state === "running") ran = true; else if (ran && ac.state !== "closed") broke = true; };   // paused partway: a hole
   node.onaudioprocess = e => {   // averages each output sample's span of input: a light low-pass with the resample
+    ran = true;
     const x = e.inputBuffer.getChannelData(0), out = new Int16Array(Math.ceil(x.length / step) + 1); let k = 0;
     for (let i = 0; i < x.length; i++) {
       sum += x[i]; cnt++; pos++;
@@ -214,10 +216,10 @@ function gcPcmTap(stream) {
   };
   src.connect(node); node.connect(ac.destination);   // the node only runs while connected; its output is silence
   return {stop() {
-    try { node.onaudioprocess = null; src.disconnect(); node.disconnect(); } catch (e) {}
+    try { node.onaudioprocess = null; ac.onstatechange = null; src.disconnect(); node.disconnect(); } catch (e) {}
     try { ac.close(); } catch (e) {}
     const wall = (PCM_CLOCK() - t0) / 1000;
-    if (!total || total / rate < wall * 0.9 - 1) return null;   // a gap: don't send an answer with a piece missing
+    if (!total || broke || total / rate < wall - 1.5) return null;   // a gap: don't send an answer with a piece missing
     const samples = new Int16Array(total); let o = 0;
     for (const p of parts) { samples.set(p, o); o += p.length; }
     return {samples, rate};
