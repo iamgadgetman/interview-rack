@@ -50,7 +50,7 @@ function showCurrent() {
     say = g + " " + e.q; run.first = false;
   }
   else if (!e.fu) say = "Next question. " + e.q;
-  TTS.speak(say, () => { if (!run || run.paused) return; startClock(); if (S.autoListen) MIC.start(); }, p);
+  TTS.speak(say, () => { if (!run || run.paused) return; startClock(); }, p);   // startClock() starts the mic
 }
 function startClock() {
   if (!run) return;

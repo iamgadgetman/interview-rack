@@ -295,11 +295,13 @@ async function sttServer(blob) {
 }
 let STT_SEND = sttServer;
 let STT_PICK = () => STT_SEND;
+// Optional: given the mic stream, starts capturing its raw audio beside the recorder. Returns {stop() -> {samples, rate} | null}, or null.
+let PCM_TAP = () => null;
 const MIC = {
-  rec: null, on: false, state: "idle", base: "", fin: "", fails: 0, t0: 0, server: false, busy: false, mr: null, stream: null, chunks: [], ta: null,
+  rec: null, on: false, state: "idle", base: "", fin: "", fails: 0, t0: 0, server: false, busy: false, mr: null, stream: null, chunks: [], ta: null, tap: null, starting: false,
   held: null,   // {blob, ta}: a recording whose transcription failed, kept so Retry can send it again
   async start() {
-    if (this.on || this.busy) return;
+    if (this.on || this.busy || this.starting) return;   // starting: the mic is still opening for a recording
     if (!window.isSecureContext) { this.state = "insecure"; updateMic(); return; }
     if (useServerSTT()) return this.startRec();
     if (!SR) { this.state = "unsupported"; updateMic(); return; }
@@ -330,12 +332,17 @@ const MIC = {
   },
   async startRec() {
     this.ta = $("#ans"); if (!this.ta) return;
+    this.starting = true;
     try { this.stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
     catch (e) { this.state = "blocked"; updateMic(); return; }
+    finally { this.starting = false; }
     const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find(m => MediaRecorder.isTypeSupported(m));
     this.mr = new MediaRecorder(this.stream, mime ? {mimeType: mime} : undefined);
-    this.chunks = []; this.mr.ondataavailable = e => { if (e.data && e.data.size) this.chunks.push(e.data); };
-    this.mr.start(1000); this.on = true; this.server = true; updateMic();
+    const chunks = this.chunks = [];   // this recorder's own: a late chunk can't land in the next recording
+    this.mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    this.mr.start(1000); this.on = true; this.server = true;
+    this.tap = null; try { this.tap = PCM_TAP(this.stream); } catch (e) {}   // a tap that fails never stops the recording
+    updateMic();
   },
   // Stops listening. In server mode this resolves after the recording has been transcribed into the answer box.
   stop() {
@@ -348,19 +355,21 @@ const MIC = {
     return this.stop();
   },
   stopRec(transcribe) {
-    const mr = this.mr, ta = this.ta; this.mr = null; this.on = false; this.server = false; updateMic();
+    const mr = this.mr, ta = this.ta, tap = this.tap, stream = this.stream, chunks = this.chunks; this.mr = null; this.tap = null; this.on = false; this.server = false; updateMic();
     if (!mr) return Promise.resolve();
     return new Promise(resolve => {
       mr.onstop = async () => {
-        try { this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
-        const blob = new Blob(this.chunks, {type: mr.mimeType || "audio/webm"}); this.chunks = [];
+        let pcm = null; try { pcm = tap && tap.stop(); } catch (e) {}
+        try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}   // this recording's mic, not a newer one's
+        const blob = new Blob(chunks, {type: mr.mimeType || "audio/webm"});
+        if (pcm) blob.pcm = pcm;   // the same answer as raw audio, so it can be sent without decoding the recording
         if (transcribe && blob.size > 2000) {
           this.held = null;   // a new recording replaces one kept from before
           await this.send(blob, ta);
         }
         resolve();
       };
-      try { mr.stop(); } catch (e) { resolve(); }
+      try { mr.stop(); } catch (e) { try { tap && tap.stop(); } catch (_) {} resolve(); }
     });
   },
   // Transcribes one recording into its answer box. On failure the recording is kept for retry().

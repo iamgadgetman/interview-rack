@@ -176,6 +176,7 @@ function wavBytes(samples, rate) {
   str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
   v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
   v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+  if (samples instanceof Int16Array) { for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, samples[i], true); return b; }   // captured audio, already 16-bit
   for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, samples[i])); v.setInt16(44 + i * 2, Math.round(x < 0 ? x * 32768 : x * 32767), true); }
   return b;
 }
@@ -186,6 +187,45 @@ function splitSamples(samples, rate, secs) {
   if (out.length > 1 && out[out.length - 1].length < 2 * rate) { out.pop(); out[out.length - 1] = samples.subarray((out.length - 1) * step); }
   return out.length ? out : [samples];
 }
+// Captures the mic's own audio while the visitor speaks, at 16 kHz mono (or the mic's rate if lower), so the WAV never
+// depends on decoding the finished recording. One answer did fail to decode, and then went to Whisper as WebM.
+// stop() returns {samples: Int16Array, rate}, or null when the capture missed part of the answer (the audio context
+// couldn't start, or stopped); the recording is then decoded as before.
+let PCM_CTX = () => { const C = window.AudioContext || window.webkitAudioContext; return new C(); };
+let PCM_CLOCK = () => Date.now();
+function gcPcmTap(stream) {
+  if (!gcSTTOn()) return null;
+  let ac, src, node;
+  try {
+    ac = PCM_CTX();
+    if (ac.state !== "running" && ac.resume) ac.resume().catch(() => {});
+    src = ac.createMediaStreamSource(stream);
+    node = ac.createScriptProcessor(4096, 1, 1);   // simple, and in every browser; it only copies samples out
+  } catch (e) { try { ac && ac.close(); } catch (_) {} return null; }
+  const rate = Math.min(WAV_RATE, ac.sampleRate), step = ac.sampleRate / rate, parts = [], t0 = PCM_CLOCK();
+  let sum = 0, cnt = 0, pos = 0, total = 0, broke = false, ran = false;
+  ac.onstatechange = () => { if (ac.state === "running") ran = true; else if (ran && ac.state !== "closed") broke = true; };   // paused partway: a hole
+  node.onaudioprocess = e => {   // averages each output sample's span of input: a light low-pass with the resample
+    ran = true;
+    const x = e.inputBuffer.getChannelData(0), out = new Int16Array(Math.ceil(x.length / step) + 1); let k = 0;
+    for (let i = 0; i < x.length; i++) {
+      sum += x[i]; cnt++; pos++;
+      if (pos >= step) { const v = Math.max(-1, Math.min(1, sum / cnt)); out[k++] = Math.round(v < 0 ? v * 32768 : v * 32767); sum = 0; cnt = 0; pos -= step; }
+    }
+    if (k) { parts.push(out.subarray(0, k)); total += k; }
+  };
+  src.connect(node); node.connect(ac.destination);   // the node only runs while connected; its output is silence
+  return {stop() {
+    try { node.onaudioprocess = null; ac.onstatechange = null; src.disconnect(); node.disconnect(); } catch (e) {}
+    try { ac.close(); } catch (e) {}
+    const wall = (PCM_CLOCK() - t0) / 1000;
+    if (!total || broke || total / rate < wall - 1.5) return null;   // a gap: don't send an answer with a piece missing
+    const samples = new Int16Array(total); let o = 0;
+    for (const p of parts) { samples.set(p, o); o += p.length; }
+    return {samples, rate};
+  }};
+}
+PCM_TAP = gcPcmTap;
 // The recording as WAV pieces, or null when this browser can't decode it.
 async function wavPieces(blob) {
   let d;
@@ -199,8 +239,16 @@ async function wavPieces(blob) {
 const GC_STT_DONE = new WeakMap();
 async function gcSTT(blob) {
   let st = GC_STT_DONE.get(blob);
-  if (!st) { st = {pieces: (await wavPieces(blob)) || [blob], texts: []}; GC_STT_DONE.set(blob, st); }
-  while (st.texts.length < st.pieces.length) st.texts.push(await gcSTTPiece(st.pieces[st.texts.length]));
+  if (!st) {
+    const wav = blob.pcm ? splitSamples(blob.pcm.samples, blob.pcm.rate, WAV_PIECE_SECONDS).map(p => new Blob([wavBytes(p, blob.pcm.rate)], {type: "audio/wav"}))
+      : await wavPieces(blob);
+    st = {pieces: wav || [blob], raw: !wav, texts: []}; GC_STT_DONE.set(blob, st);
+  }
+  try { while (st.texts.length < st.pieces.length) st.texts.push(await gcSTTPiece(st.pieces[st.texts.length])); }
+  catch (e) {   // sent as recorded because no WAV could be made: say so, rather than a bare "couldn't transcribe"
+    if (st.raw && e && e.unread) throw {message: "This browser couldn't convert the recording, and GadgetCraft couldn't read it as recorded."};
+    throw e;
+  }
   GC_STT_DONE.delete(blob);
   return st.texts.filter(Boolean).join(" ");
 }
@@ -227,7 +275,7 @@ async function gcSTTOne(blob) {
       : code === "needs_plan" ? "GadgetCraft dictation needs a plan."
       : code === "provider_off" ? "GadgetCraft dictation isn't available right now."
       : code === "rate_limited" ? "GadgetCraft is busy. Wait a moment."
-      : "GadgetCraft couldn't transcribe that."};
+      : "GadgetCraft couldn't transcribe that.", unread: ![401, 402, 403, 413, 429, 503].includes(r.status) && !["signed_out", "no_credits", "needs_plan", "provider_off", "rate_limited"].includes(code)};
   }
   return String(j.text || "").trim();
 }
@@ -287,14 +335,14 @@ function useSpeechKey(on) {
 let speechBusy = false, SPROV = "groq";   // SPROV: the provider picked in the card
 function speechCard() {
   const k = SpeechKey.get(), prov = SPEECH[SPROV] ? SPROV : "groq", P = SPEECH[prov];
-  return `<section class="gc-card card"><h2>Speech key <small>${k ? "in use for this tab" : "optional: a natural interviewer voice, and dictation in any browser"}</small></h2>
+  return `<section class="gc-card card"><h2>Speech key <small>${k ? esc((SPEECH[k.provider] || {}).name || "A") + " key in use for this tab" : "optional: a natural interviewer voice, and dictation in any browser"}</small></h2>
     <p class="note">With a speech key, the interviewer speaks in a natural voice from your speech provider instead of the browser's, and you can dictate in any browser. Chrome and Edge can dictate without one; Firefox and Safari need one.</p>
     <div class="field"><label for="c-sprov">Speech provider</label>
       <select class="gc-input" id="c-sprov">${opt(Object.entries(SPEECH).map(([id, p]) => [id, p.name + " (" + p.model + ")"]), prov)}</select></div>
     <div class="field"><label for="c-skey">Speech API key<small>Create one at ${esc(P.where)}.</small></label>
       <input id="c-skey" class="gc-input" type="password" autocomplete="off" spellcheck="false" placeholder="${k ? "A key is set. Paste a new one to replace it." : P.keyHint}"></div>
     <div class="row" style="margin-top:10px"><button class="gc-btn btn" data-act="c-skey-save" ${speechBusy ? "disabled" : ""}>${speechBusy ? "Checking..." : "Use this speech key"}</button>
-      ${k ? '<button class="gc-btn btn" data-act="c-skey-clear">Forget speech key</button>' : ""}<span class="note" id="c-skey-note"></span></div>
+      ${k ? '<button class="gc-btn btn" data-act="c-skey-clear">Forget speech key</button>' : ""}<span class="note" id="c-skey-note">${k && k.provider !== prov && SPEECH[k.provider] ? esc("Paste a key for " + P.name + ", then press Use this speech key. Until then your " + SPEECH[k.provider].name + " key stays in use.") : ""}</span></div>
     <p class="note">Your browser sends this key, your recorded answers and the interviewer's lines straight to ${esc(P.name)}. They never reach this site's server. The key lasts until you close this tab, and is never saved on the device, even with Remember on. Voice and transcription are billed to your account.</p>
   </section>`;
 }
@@ -1242,7 +1290,7 @@ document.addEventListener("input", ev => {
 document.addEventListener("change", async ev => {
   if (!CLOUD()) return;
   const t = ev.target;
-  if (t.id === "c-sprov") { SPROV = t.value; render(); const k = SpeechKey.get(); if (k && k.provider !== SPROV) $("#c-skey-note").textContent = "Paste a key for " + SPEECH[SPROV].name + ", then press Use this speech key. Until then your " + SPEECH[k.provider].name + " key stays in use."; }
+  if (t.id === "c-sprov") { SPROV = t.value; render(); }   // the card itself says which key stays in use
   else if (t.id === "c-prov") { INTAKE.provider = t.value; INTAKE.model = ""; INTAKE.quick = ""; saveIntakeSoon(); render(); if (t.value === "openrouter") loadModelList(); }
   else if (t.id === "c-remember") {
     // Re-keeping the same data on the device is not a change, so it goes straight to Local (no sync, no profile clock).
