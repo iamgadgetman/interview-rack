@@ -179,9 +179,11 @@ function wavBytes(samples, rate) {
   for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, samples[i])); v.setInt16(44 + i * 2, Math.round(x < 0 ? x * 32768 : x * 32767), true); }
   return b;
 }
+// Pieces of `secs` seconds; a last piece under 2 s joins the one before it rather than go to Whisper alone.
 function splitSamples(samples, rate, secs) {
   const step = rate * secs, out = [];
   for (let i = 0; i < samples.length; i += step) out.push(samples.subarray(i, i + step));
+  if (out.length > 1 && out[out.length - 1].length < 2 * rate) { out.pop(); out[out.length - 1] = samples.subarray((out.length - 1) * step); }
   return out.length ? out : [samples];
 }
 // The recording as WAV pieces, or null when this browser can't decode it.
@@ -193,11 +195,23 @@ async function wavPieces(blob) {
   return splitSamples(mono, d.rate, WAV_PIECE_SECONDS).map(p => new Blob([wavBytes(p, d.rate)], {type: "audio/wav"}));
 }
 // Sends the recording to GadgetCraft (Whisper on Cloudflare), paid from the account's plan; the sign-in cookie is the credential.
+// Progress per recording, so Retry on a kept recording resumes at the piece that failed.
+const GC_STT_DONE = new WeakMap();
 async function gcSTT(blob) {
-  const pieces = (await wavPieces(blob)) || [blob];
-  const texts = [];
-  for (const p of pieces) { const t = await gcSTTOne(p); if (t) texts.push(t); }
-  return texts.join(" ");
+  let st = GC_STT_DONE.get(blob);
+  if (!st) { st = {pieces: (await wavPieces(blob)) || [blob], texts: []}; GC_STT_DONE.set(blob, st); }
+  while (st.texts.length < st.pieces.length) st.texts.push(await gcSTTPiece(st.pieces[st.texts.length]));
+  GC_STT_DONE.delete(blob);
+  return st.texts.filter(Boolean).join(" ");
+}
+// One piece; when GadgetCraft is busy (its per-minute limit), wait as told and try it once more.
+async function gcSTTPiece(p) {
+  try { return await gcSTTOne(p); }
+  catch (e) {
+    if (!e || !(e.wait >= 0)) throw e;
+    await new Promise(r => setTimeout(r, e.wait));
+    return gcSTTOne(p);
+  }
 }
 async function gcSTTOne(blob) {
   let r;
@@ -206,7 +220,8 @@ async function gcSTTOne(blob) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const code = errFromStatus(r.status, j, {account: true});
-    throw {message: r.status === 413 ? "That answer is too long to transcribe in one go."
+    const wait = code === "rate_limited" ? Math.min(60, Math.max(0, Number(r.headers.get("retry-after")) || 5)) * 1000 : undefined;
+    throw {wait, message: r.status === 413 ? "That answer is too long to transcribe in one go."
       : code === "signed_out" ? "You're signed out of GadgetCraft. Sign in again on the Your job tab."
       : code === "no_credits" ? "This month's GadgetCraft credits are used up."
       : code === "needs_plan" ? "GadgetCraft dictation needs a plan."
