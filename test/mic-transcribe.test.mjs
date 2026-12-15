@@ -140,3 +140,80 @@ test("cloud: gcSTT turns GadgetCraft's refusals into words for the banner", asyn
     assert.match(await msg(502, { error: { type: "api_error" } }), /couldn.t transcribe/);
   } finally { srv.close(); }
 });
+
+// ---------- review: the run view (run.js submit and timer, ui.js controls) ----------
+
+// data.js + core.js + ui.js + run.js with a fake page. tick() runs the run timer once.
+function loadRun({ gc = false, sttEngine = "auto" } = {}) {
+  let tick = null;
+  const els = {};
+  const el = id => (els[id] ||= { id, value: "", textContent: "", hidden: false, style: {}, classList: { toggle() {} }, setAttribute() {}, innerHTML: "", firstElementChild: { style: {} } });
+  const ctx = { console, JSON, Object, Array, Math, Date, String, Number, Promise, setTimeout, clearTimeout, Blob, els,
+    setInterval: f => { tick = f; return 1; },
+    window: { MediaRecorder: function () {} }, navigator: { mediaDevices: { getUserMedia() {} } },
+    document: { querySelector: s => (s.startsWith("#") ? el(s.slice(1)) : null), querySelectorAll: () => [], contains: x => !x.gone, activeElement: null },
+    localStorage: { getItem: () => null, setItem() {} }, fetch: async () => ({ ok: true }) };
+  ctx.MediaRecorder = ctx.window.MediaRecorder;
+  vm.createContext(ctx);
+  vm.runInContext(src("data.js") + "\n" + src("core.js") + "\n" + src("ui.js") + "\n" + src("run.js") + `
+;MIC.record = (ta) => { MIC.ta = ta; MIC.server = true; MIC.on = true; MIC.stream = {getTracks: () => []};
+  MIC.chunks = [new Blob([new Uint8Array(4000)], {type: "audio/webm"})]; MIC.mr = {mimeType: "audio/webm", stop() { this.onstop(); }}; };
+CFG.mode = "cloud"; render = () => {}; TTS.speak = (t, done) => {}; TTS.cancel = () => {};
+S.sttEngine = ${JSON.stringify(sttEngine)}; S.perQ = 10; S.autoSubmit = true; S.total = 0; S.followups = 0;
+${gc ? "STT_ON = () => true; gcSTTOn = () => true;" : ""}
+globalThis.__r = {get run() { return run; }, set run(v) { run = v; }, MIC, submit, ctlLiveHTML, S,
+  setSend: f => { STT_SEND = f; }, setView: v => { view = v; }, startRun, curE, showCurrent, nexts: () => nexts};
+let nexts = 0; const _nm = nextMain; nextMain = () => { nexts++; };`, ctx);
+  return { ctx, r: ctx.__r, tick: () => tick() };
+}
+// An interview on its first question, with the clock running and a recording just failed to transcribe.
+async function failedAnswer(h) {
+  const { r } = h;
+  r.run = { id: "s_t", groups: [{ s: "x", d: 1, ex: [{ q: "Tell me about BGP.", a: "", secs: 0 }] }], gi: 0, queue: [1], qi: 0,
+    qsecs: 0, tsecs: 0, clock: true, clockStarted: true, paused: false, busy: false, ending: false, last: Date.now(), open: {} };
+  h.ctx.els.ans = undefined; r.setView("run");
+  const ta = h.ctx.document.querySelector("#ans");
+  r.setSend(async () => { throw { message: "GadgetCraft couldn't transcribe that." }; });
+  r.MIC.record(ta); await r.MIC.stopRec(true);
+  assert.equal(r.MIC.keeps(), true);
+  return ta;
+}
+
+test("review: Submit with a kept recording and no answer stays on the question", async () => {
+  const h = loadRun(); const { r } = h;
+  await failedAnswer(h);
+  await r.submit();
+  assert.equal(r.nexts(), 0, "not skipped");
+  assert.equal(r.run.busy, false);
+  assert.equal(r.run.groups[0].skipped, undefined);
+  assert.equal(h.ctx.els.think ? h.ctx.els.think.textContent : "", "", "no stale 'Transcribing...'");
+});
+
+test("review: after a failed transcription the timer doesn't auto-submit again", async () => {
+  const h = loadRun(); const { r } = h;
+  const ta = await failedAnswer(h);
+  r.run.qsecs = 999;                       // the per-question limit has passed
+  await r.submit();                        // the auto-submit that found nothing transcribed
+  ta.value = "I";                          // the visitor starts typing
+  for (let i = 0; i < 5; i++) { r.run.last = Date.now() - 300; h.tick(); await new Promise(res => setTimeout(res, 0)); }
+  assert.equal(r.nexts(), 0, "the half-typed answer was not submitted");
+  assert.equal(r.run.groups[0].ex[0].a, "", "nothing was taken as the answer");
+});
+
+test("review: the speech recognition choice shows with GadgetCraft dictation, naming GadgetCraft", () => {
+  const html = loadRun({ gc: true, sttEngine: "browser" }).r.ctlLiveHTML();
+  assert.match(html, /id="k-stt"/, "the choice is there, so Browser can be switched back");
+  assert.match(html, /GadgetCraft/);
+  assert.doesNotMatch(html, /Auto \(speech key\)/);
+  assert.doesNotMatch(loadRun().r.ctlLiveHTML(), /id="k-stt"/, "no recorder at all: no choice, as before");
+});
+
+test("review: Submit during a recording that then fails clears the 'Transcribing' note", async () => {
+  const h = loadRun(); const { r } = h;
+  await failedAnswer(h);
+  const ta = h.ctx.document.querySelector("#ans");
+  r.MIC.record(ta);                        // recording again; this one fails too
+  await r.submit();
+  assert.equal(r.nexts(), 0);
+  assert.equal(h.ctx.els.think.textContent, "");
+});
