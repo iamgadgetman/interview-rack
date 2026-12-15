@@ -40,7 +40,7 @@ const curG = () => run.groups[run.gi];
 const curE = () => { const g = curG(); return g.ex[g.ex.length - 1]; };
 
 function showCurrent() {
-  run.qsecs = 0; run.clock = false; run.clockStarted = false; run.busy = false; run.thinking = false; run.flagged = false;
+  run.qsecs = 0; run.clock = false; run.clockStarted = false; run.busy = false; run.thinking = false; run.flagged = false; run.hold = false;
   view = "run"; render();
   const e = curE(), p = persona();
   let say = e.q;
@@ -71,7 +71,7 @@ setInterval(() => {
   const now = Date.now(), dt = (now - run.last) / 1000; run.last = now;
   if (run.paused || !run.clock || view !== "run") return;
   run.qsecs += dt; run.tsecs += dt; paintTimers();
-  if (run.busy) return;
+  if (run.busy || run.hold) return;   // hold: a failed transcription is waiting for Retry or typing; only Submit moves on
   if (S.total > 0 && run.tsecs >= S.total * 60) { run.ending = true; submit(); return; }
   if (S.perQ > 0 && run.qsecs >= S.perQ && S.autoSubmit) submit();
 }, 250);
@@ -90,7 +90,8 @@ function viewRun() {
     <div id="peek"></div></section>
   <section class="gc-card card"><div class="mic"><button id="micbtn" class="micbtn" data-act="mic" aria-label="Toggle dictation" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg></button>
-      <div id="mictext" class="muted" style="flex:1;min-width:200px"></div></div>
+      <div id="mictext" class="muted" style="flex:1;min-width:200px"></div>
+      <button class="gc-btn btn" id="micretry" data-act="mic-retry" hidden>Retry transcription</button></div>
     <textarea class="gc-input" id="ans" placeholder="Your answer appears here as you speak. You can fix transcription errors before you submit." aria-label="Answer transcript"></textarea>
     <div class="row" style="margin-top:10px"><button class="gc-btn gc-btn--primary btn pri big" data-act="submit">Submit answer</button>
       <button class="gc-btn btn" data-act="skip">Skip</button>${fu ? "" : '<button class="gc-btn btn" data-act="peek">Peek at key points</button>'}</div>
@@ -110,6 +111,12 @@ async function submit() {
   if (run !== myRun) return;
   const g = curG(), e = curE();
   e.a = ($("#ans") ? $("#ans").value : "").trim(); e.secs = secs;
+  // The recording didn't transcribe and nothing was typed: stay on this question rather than skip it.
+  if (!e.a && MIC.keeps()) {
+    run.busy = false; run.hold = true; if (run.clockStarted && !run.paused) run.clock = true;
+    if (think) think.textContent = "";
+    return;
+  }
   if (!e.a) { if (g.ex.length === 1) g.skipped = true; return run.ending ? finishRun() : nextMain(); }
   if (run.ending) return finishRun();
   if (S.followups > 0 && g.ex.length - 1 < S.followups && SAMPLE) {

@@ -280,7 +280,10 @@ function setTalking(on) { const a = $("#avatar"); if (a) a.classList.toggle("tal
 /* ---------- speech input: browser recognition or recording sent to an STT server ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
-const useServerSTT = () => CFG.stt && canRecord && (S.sttEngine === "server" || S.sttEngine === "auto");
+// STT_ON: whether recordings are transcribed (the cloud build adds GadgetCraft's own dictation to CFG.stt);
+// STT_PICK: which transcriber a recording goes to. cloud.js replaces both.
+let STT_ON = () => CFG.stt;
+const useServerSTT = () => STT_ON() && canRecord && (S.sttEngine === "server" || S.sttEngine === "auto");
 // Turns a recording into text. The Docker build posts it to its own /api/stt; the cloud build swaps in a call
 // straight to the visitor's speech provider (cloud.js). Throws {message} with words fit for the banner.
 async function sttServer(blob) {
@@ -291,8 +294,10 @@ async function sttServer(blob) {
   return String(j.text || "");
 }
 let STT_SEND = sttServer;
+let STT_PICK = () => STT_SEND;
 const MIC = {
   rec: null, on: false, state: "idle", base: "", fin: "", fails: 0, t0: 0, server: false, busy: false, mr: null, stream: null, chunks: [], ta: null,
+  held: null,   // {blob, ta}: a recording whose transcription failed, kept so Retry can send it again
   async start() {
     if (this.on || this.busy) return;
     if (!window.isSecureContext) { this.state = "insecure"; updateMic(); return; }
@@ -350,17 +355,34 @@ const MIC = {
         try { this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
         const blob = new Blob(this.chunks, {type: mr.mimeType || "audio/webm"}); this.chunks = [];
         if (transcribe && blob.size > 2000) {
-          this.busy = true; updateMic();
-          try {
-            const text = (await STT_SEND(blob)).trim();
-            if (text && ta && document.contains(ta)) ta.value = (ta.value.trim() ? ta.value.trimEnd() + " " : "") + text;
-          } catch (e) { banner((e && e.message) || "Transcription failed."); }
-          this.busy = false; updateMic();
+          this.held = null;   // a new recording replaces one kept from before
+          await this.send(blob, ta);
         }
         resolve();
       };
       try { mr.stop(); } catch (e) { resolve(); }
     });
+  },
+  // Transcribes one recording into its answer box. On failure the recording is kept for retry().
+  async send(blob, ta) {
+    this.busy = true; updateMic();
+    try {
+      const text = (await STT_PICK()(blob)).trim();
+      if (text && ta && document.contains(ta)) ta.value = (ta.value.trim() ? ta.value.trimEnd() + " " : "") + text;
+      this.held = null;
+    } catch (e) {
+      this.held = {blob, ta};
+      banner(((e && e.message) || "Transcription failed.") + " Your recording is kept: press Retry transcription, or type your answer.");
+    }
+    this.busy = false; updateMic();
+  },
+  // A kept recording still belongs to the question on screen (its answer box is still there).
+  keeps() { return !!(this.held && this.held.ta && document.contains(this.held.ta)); },
+  async retry() {
+    if (this.busy || this.on) return;
+    if (!this.keeps()) { this.held = null; updateMic(); return; }
+    const {blob, ta} = this.held;
+    await this.send(blob, ta);
   },
   paint(interim) {
     const ta = $("#ans"); if (!ta) return;
@@ -373,7 +395,9 @@ function updateMic() {
   b.classList.toggle("on", MIC.on);
   b.setAttribute("aria-pressed", MIC.on ? "true" : "false");
   const srv = useServerSTT();
+  const r = $("#micretry"); if (r) r.hidden = !MIC.keeps() || MIC.busy || MIC.on;
   t.textContent = MIC.busy ? "Transcribing..." :
+    MIC.keeps() && !MIC.on ? "Transcription failed. Your recording is kept: press Retry transcription, or type your answer." :
     MIC.on ? (srv ? "Recording. Press the button or submit to transcribe." : "Listening. Speak your answer.") :
     MIC.state === "insecure" ? "The microphone needs HTTPS or localhost. Serve this app over HTTPS (see the README)." :
     MIC.state === "blocked" ? "Microphone access was denied. Allow it in the browser's site settings." :
