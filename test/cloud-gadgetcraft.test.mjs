@@ -489,3 +489,25 @@ test("Use GadgetCraft does nothing but explain when a real /v1/me says the switc
     assert.equal(c.el("c-key-note").textContent, OFF);
   });
 });
+
+test("your own Anthropic key defaults to Haiku for both models; a typed main model still wins", async () => {
+  const c = loadCloud({});
+  assert.equal(c.__t.PROVIDERS.anthropic.main, "claude-haiku-5-5");
+  assert.equal(c.__t.PROVIDERS.anthropic.quick, "claude-haiku-5-5");
+  const seen = [];
+  const f = async (url, init) => { seen.push(JSON.parse(init.body)); return new Response(JSON.stringify({ content: [{ type: "text", text: "ok" }] }), { status: 200 }); };
+  const d = loadCloud({}, f);
+  d.__t.Key.set({ provider: "anthropic", key: "test-not-a-key" });
+  await vm.runInContext("cloudSend('hi')", d);
+  d.__t.Key.set({ provider: "anthropic", key: "test-not-a-key", model: "claude-sonnet-5-5" });
+  await vm.runInContext("cloudSend('hi')", d);
+  assert.deepEqual(seen.map(b => b.model), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
+});
+
+test("the Main model hint offers Sonnet for an Anthropic key only", () => {
+  const c = loadUI({});
+  c.__t.INTAKE.provider = "anthropic";
+  assert.ok(c.__t.viewIntake().includes("For sharper feedback, try claude-sonnet-5-5"));
+  c.__t.INTAKE.provider = "openrouter";
+  assert.ok(!c.__t.viewIntake().includes("claude-sonnet-5-5"));
+});

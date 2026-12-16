@@ -47,6 +47,15 @@ test("anthropic: messages API, key header, model tiers", async () => {
   } finally { app.stop(); up.srv.close(); }
 });
 
+test("anthropic: with no model set, both tiers default to Haiku", async () => {
+  const up = await fakeUpstream(() => [200, { content: [{ type: "text", text: "ok" }] }]);
+  const app = await startApp({ LLM_PROVIDER: "anthropic", LLM_API_KEY: "k-test", LLM_BASE_URL: up.url });
+  try {
+    await ask(app.base); await ask(app.base, "quick");
+    assert.deepStrictEqual(up.seen.map(s => s.body.model), ["claude-haiku-5-5", "claude-haiku-5-5"]);
+  } finally { app.stop(); up.srv.close(); }
+});
+
 test("anthropic: legacy ANTHROPIC_API_KEY / CLAUDE_MODEL still work, /api/claude still answers", async () => {
   const up = await fakeUpstream(() => [200, { content: [{ type: "text", text: "hi" }] }]);
   const app = await startApp({ ANTHROPIC_API_KEY: "legacy", ANTHROPIC_BASE_URL: up.url, CLAUDE_MODEL: "old-model" });

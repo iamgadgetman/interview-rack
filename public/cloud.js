@@ -32,7 +32,7 @@ const Local = {
 const KEY_SLOT = "irack:key";   // sessionStorage only, so a reload keeps it and closing the tab drops it
 const PROVIDERS = {
   anthropic: {
-    name: "Anthropic (Claude)", aiName: "Claude", keyHint: "sk-ant-...", main: "claude-sonnet-5-5", quick: "claude-haiku-5-5",
+    name: "Anthropic (Claude)", aiName: "Claude", keyHint: "sk-ant-...", main: "claude-haiku-5-5", quick: "claude-haiku-5-5",
     req(k, model, prompt, max) {
       return {url: (CFG.anthropicBase || "https://api.anthropic.com") + "/v1/messages",
         headers: {"content-type": "application/json", "x-api-key": k, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true"},
@@ -927,7 +927,7 @@ function viewIntake() {
     ${acct ? gcCard() : `<div class="field"><label for="c-key">API key<small>${prov === "openrouter" ? 'Create one at openrouter.ai, under Keys.' : 'Create one at console.anthropic.com, under API keys.'}</small></label>
       <input id="c-key" class="gc-input" type="password" autocomplete="off" spellcheck="false" placeholder="${k ? "A key is set. Paste a new one to replace it." : P.keyHint}"></div>
     <details ${prov === "openrouter" ? "open" : ""}><summary class="muted" style="cursor:pointer;font-size:13.5px">Models</summary>
-      <div class="field"><label for="c-model">Main model<small>Feedback and the interview build.</small></label>
+      <div class="field"><label for="c-model">Main model<small>Feedback and the interview build.${prov === "anthropic" ? " For sharper feedback, try claude-sonnet-5-5; it costs about 20 times as much." : ""}</small></label>
         <input id="c-model" class="gc-input" list="c-models" value="${esc(INTAKE.model || "")}" placeholder="${esc(P.main || "provider/model-name")}"></div>
       <div class="field"><label for="c-quick">Quick model<small>Live follow-ups. Blank uses the main model.</small></label>
         <input id="c-quick" class="gc-input" list="c-models" value="${esc(INTAKE.quick || "")}" placeholder="${esc(P.quick || "same as main")}"></div>

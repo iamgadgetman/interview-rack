@@ -19,7 +19,7 @@ if (!["anthropic", "openai"].includes(PROVIDER)) { console.error(`LLM_PROVIDER m
 const IS_ANTHROPIC = PROVIDER === "anthropic";
 const API_KEY = env.LLM_API_KEY || (IS_ANTHROPIC ? env.ANTHROPIC_API_KEY : "") || "";
 const BASE = (env.LLM_BASE_URL || (IS_ANTHROPIC ? env.ANTHROPIC_BASE_URL || "https://api.anthropic.com" : "https://api.openai.com/v1")).replace(/\/$/, "");
-const MODEL = env.LLM_MODEL || (IS_ANTHROPIC ? env.CLAUDE_MODEL || "claude-sonnet-5-5" : "");
+const MODEL = env.LLM_MODEL || (IS_ANTHROPIC ? env.CLAUDE_MODEL || "claude-haiku-5-5" : "");
 const MODEL_QUICK = env.LLM_MODEL_QUICK || (IS_ANTHROPIC ? env.CLAUDE_MODEL_QUICK || "claude-haiku-5-5" : "") || MODEL;
 const MAX_TOKENS = +env.LLM_MAX_TOKENS || 2500;
 const AI_NAME = env.AI_NAME || (IS_ANTHROPIC ? "Claude" : "the AI");
