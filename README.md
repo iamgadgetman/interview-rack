@@ -23,7 +23,7 @@ The AI writes the follow-up questions, the feedback, made-up job listings and ex
 
 | Provider | Settings |
 |---|---|
-| **Anthropic (Claude)** | `LLM_PROVIDER=anthropic`, `LLM_API_KEY=sk-ant-...`. Models default to `claude-sonnet-5-5` (feedback) and `claude-haiku-5-5` (follow-ups). |
+| **Anthropic (Claude)** | `LLM_PROVIDER=anthropic`, `LLM_API_KEY=sk-ant-...`. Both models default to `claude-haiku-5-5`. For sharper feedback set `LLM_MODEL=claude-sonnet-5-5`; it costs about 20 times as much. |
 | **Ollama** (local) | `docker compose --profile ollama up -d`, then `docker compose exec ollama ollama pull qwen3:14b`. Set `LLM_PROVIDER=openai`, `LLM_BASE_URL=http://ollama:11434/v1`, `LLM_MODEL=qwen3:14b`. An Ollama that already runs elsewhere works the same way with its own URL. |
 | **Any OpenAI-compatible API** | OpenAI, OpenRouter, Groq, Together, LM Studio, vLLM, llama.cpp server. Set `LLM_PROVIDER=openai`, `LLM_BASE_URL` (ending in `/v1` for most), `LLM_API_KEY` if it needs one, and `LLM_MODEL`. |
 
