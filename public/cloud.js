@@ -397,6 +397,14 @@ async function gcMe() {
     return j && j.email ? j : GC_UNKNOWN;
   } catch (e) { return GC_UNKNOWN; }
 }
+// " · about 46 interviews" from /v1/me's credits.interviews (whole interviews
+// the credits left pay for; GadgetCraft works it out). Nothing from an older
+// server that doesn't send it.
+function gcInterviewsLeft(c) {
+  const n = c && Number.isInteger(c.interviews) && c.interviews >= 0 ? c.interviews : null;
+  if (n === null) return "";
+  return n === 0 ? " · not enough for an interview" : ` · about ${n} interview${n === 1 ? "" : "s"}`;
+}
 function gcCard() {
   const me = GC.me, busy = GC.busy ? "disabled" : "", k = Key.get(), inUse = !!(k && k.provider === "gadgetcraft");
   // Also offered while the unlocked saved keys hold GadgetCraft back, so that choice can be dropped from them
@@ -410,7 +418,7 @@ function gcCard() {
     <div class="row"><button class="gc-btn btn" data-act="c-gc-recheck" ${busy}>Check again</button>
       ${stopBtn}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;
-  else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month</p>
+  else if (me && me.tier) body = `<p>Signed in as ${esc(me.email)} · ${esc(me.tier_title || me.tier)} · ${esc(me.credits ? me.credits.left : 0)} credits left this month${gcInterviewsLeft(me.credits)}</p>
     <div class="row"><button class="gc-btn gc-btn--primary btn pri" data-act="c-gc-use" ${keyBusy ? "disabled" : ""}>${keyBusy ? "Checking..." : "Use GadgetCraft"}</button>
       ${stopBtn}
       <button class="gc-btn btn" data-act="c-gc-out" ${busy}>Sign out</button><a class="note" href="${GC_ACCOUNT}" target="_blank" rel="noopener">Manage plan</a></div>`;

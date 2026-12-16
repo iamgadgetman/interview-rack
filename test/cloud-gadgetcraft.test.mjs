@@ -187,6 +187,22 @@ test("a stored GadgetCraft choice is not used to send when gcApi is off", async 
   await assert.rejects(vm.runInContext("cloudSend('hi')", c), e => e.code === "no_key");
 });
 
+test("the card shows how many interviews are left when GadgetCraft reports it", () => {
+  const c = loadUI({ gcApi: "https://api.example" });
+  c.__t.INTAKE.provider = "gadgetcraft";
+  c.__t.GC.me = { ...ME, credits: { ...ME.credits, left: 700, interviews: 46 } };
+  let h = c.__t.viewIntake();
+  assert.ok(h.includes("700 credits left this month · about 46 interviews"), "interviews left shown");
+  c.__t.GC.me = { ...ME, credits: { ...ME.credits, left: 9, interviews: 0 } };
+  h = c.__t.viewIntake();
+  assert.ok(h.includes("9 credits left this month · not enough for an interview"), "none left said plainly");
+  c.__t.GC.me = { ...ME, credits: { ...ME.credits, left: 30, interviews: 1 } };
+  assert.ok(c.__t.viewIntake().includes("· about 1 interview<"), "singular");
+  c.__t.GC.me = ME;   // an older server without the field: nothing extra
+  h = c.__t.viewIntake();
+  assert.ok(h.includes("42 credits left this month</p>"));
+});
+
 test("signed in with a plan shows credits and Use GadgetCraft; without a plan shows Upgrade and no Use button", () => {
   const c = loadUI({ gcApi: "https://api.example" });
   c.__t.INTAKE.provider = "gadgetcraft"; c.__t.GC.me = ME;
