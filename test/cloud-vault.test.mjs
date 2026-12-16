@@ -993,3 +993,18 @@ test("keycheck: a second check while one is running is ignored", async () => {
   release(true); await first;
   assert.equal(t.Key.get().key, AI.key, "the first check's key is the one kept");
 });
+
+test("the key check leaves room for a model that thinks first", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  vm.runInContext("cloudSend = async (p, o) => { globalThis.__probe = o; return '{\"ok\":true}'; }", c);
+  await t.checkKey({ provider: "anthropic", key: "test-not-a-key" }, "ok");
+  assert.ok(c.__probe.maxTokens >= 200, `maxTokens ${c.__probe.maxTokens}`);
+});
+
+test("a key whose check reply is cut off still works: it is saved", async () => {
+  const api = fakeApi(), c = loadUI(api), t = c.__t;
+  vm.runInContext("cloudSend = async () => { throw {code: 'truncated', text: ''}; }", c);
+  await t.checkKey({ provider: "anthropic", key: "test-not-a-key" }, "Key works.");
+  assert.equal(t.Key.get().key, "test-not-a-key");
+  assert.equal(c.el("c-key-note").textContent, "Key works.");
+});

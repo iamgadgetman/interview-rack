@@ -102,10 +102,41 @@ test("no provider configured: config says ai off, calls get 503", async () => {
   } finally { app.stop(); }
 });
 
+test("anthropic: a reply stopped at max_tokens is 502 truncated", async () => {
+  const up = await fakeUpstream(() => [200, { content: [{ type: "text", text: '{"a":' }], stop_reason: "max_tokens" }]);
+  const app = await startApp({ LLM_PROVIDER: "anthropic", LLM_API_KEY: "k-test", LLM_BASE_URL: up.url });
+  try {
+    const r = await ask(app.base);
+    assert.strictEqual(r.status, 502);
+    const j = await r.json();
+    assert.strictEqual(j.error.code, "truncated");
+    assert.strictEqual(j.error.text, '{"a":', "the partial reply rides along");
+  } finally { app.stop(); up.srv.close(); }
+});
+
+test("openai-compatible: finish_reason length is 502 truncated", async () => {
+  const up = await fakeUpstream(() => [200, { choices: [{ message: { content: "{" }, finish_reason: "length" }] }]);
+  const app = await startApp({ LLM_PROVIDER: "openai", LLM_BASE_URL: up.url, LLM_MODEL: "m" });
+  try {
+    const r = await ask(app.base);
+    assert.strictEqual(r.status, 502);
+    assert.strictEqual((await r.json()).error.code, "truncated");
+  } finally { app.stop(); up.srv.close(); }
+});
+
 test("bundled example job pack loads", async () => {
   const app = await startApp({});
   try {
     const { jobs } = await (await fetch(app.base + "/api/jobs")).json();
     assert.ok(jobs.some(j => j.id === "example-campus-ne"), "example pack missing: " + JSON.stringify(jobs.map(j => j.id)));
   } finally { app.stop(); }
+});
+
+test("LLM_MAX_TOKENS stays the cap: a call asking for more gets it", async () => {
+  const up = await fakeUpstream(() => [200, { content: [{ type: "text", text: "ok" }] }]);
+  const app = await startApp({ LLM_PROVIDER: "anthropic", LLM_API_KEY: "k-test", LLM_BASE_URL: up.url, LLM_MAX_TOKENS: "1000" });
+  try {
+    await fetch(app.base + "/api/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "x", max_tokens: 8000 }) });
+    assert.strictEqual(up.seen[0].body.max_tokens, 1000);
+  } finally { app.stop(); up.srv.close(); }
 });

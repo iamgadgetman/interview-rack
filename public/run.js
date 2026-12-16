@@ -15,6 +15,7 @@ const errCopy = e => {
     : c === "no_key" ? "Add your AI key on the Your job tab first."
     : c === "sampling_disabled" ? "The server's AI provider is not set up or rejected the key. Check the LLM_ settings."
     : c === "invalid_json" ? `${AIC()}'s reply could not be read. Retry.`
+    : c === "truncated" ? `${AIC()}'s reply hit its length limit and was cut off. Retry` + (e.account ? "." : CLOUD() ? "; if it keeps happening, choose a different model on the Your job tab." : ", or raise LLM_MAX_TOKENS on the server.")
     : `Couldn't reach ${AI()}. Retry in a moment.`;
 };
 

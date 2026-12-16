@@ -103,7 +103,11 @@ async function cloudSend(prompt, opts = {}) {
   };
   if (!r.ok) throw fail(errFromStatus(r.status, j, {account: acct}), String(j.error && j.error.message || r.status));
   if (j.error) throw fail(errFromStatus(+j.error.code || (acct && j.error.type === "rate_limit_error" ? 429 : 0), j, {account: acct}), String(j.error.message || ""));   // OpenRouter mid-generation errors arrive as 200
+  // Stopped at its token limit: half a JSON object, or nothing when a thinking model spent the budget thinking.
+  // Said plainly, since a retry of the same call would only be cut off again.
+  // The partial text rides along: a complete JSON answer followed by filler is still usable (makeSample).
   const text = P.text(j);
+  if (j.stop_reason === "max_tokens" || (((j.choices || [])[0] || {}).finish_reason === "length")) throw Object.assign(fail("truncated", "reply cut off at max_tokens"), {text});
   if (!text.trim()) throw {code: "empty_completion", message: "empty reply"};
   if (acct) GC.known = false;   // credits left changes with every send: refresh it the next time the card renders
   return text;
@@ -1322,11 +1326,12 @@ async function saveKey() {
   if (prov === "openrouter" && !INTAKE.model) { note().textContent = "Pick a main model for OpenRouter (open Models)."; return; }
   await checkKey({provider: prov, key, model: INTAKE.model, quick: INTAKE.quick}, "Key works.");
 }
-// Puts `k` in use after a 20-token request proves it works; on failure the previous key comes back.
+// Puts `k` in use after a small request proves it works; on failure the previous key comes back.
 async function checkKey(k, okMsg) {
   if (keyBusy) return;   // one check at a time: the buttons are disabled, this covers any other way in
   const prev = Key.get(); keyPrev = prev; Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
+  // A reply cut off at its limit still proves the key and the model work.
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 200}).catch(e => { if (e.code !== "truncated") throw e; }); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;

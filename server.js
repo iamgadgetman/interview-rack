@@ -114,7 +114,11 @@ async function ai(req, res) {
     const code = r.status === 429 ? "rate_limited" : (r.status === 401 || r.status === 403) ? "sampling_disabled" : "upstream_error";
     return send(res, r.status === 429 ? 429 : 502, { error: { code, message: text.slice(0, 300) } });
   }
-  let out = ""; try { out = aiText(JSON.parse(text)); } catch (e) {}
+  let out = "", j = null; try { j = JSON.parse(text); out = aiText(j); } catch (e) {}
+  // Stopped at its token limit: cut off mid-answer, or empty when a thinking model spent the budget thinking.
+  // The partial text goes back too: a whole JSON answer padded up to the limit is still usable.
+  if (j && (j.stop_reason === "max_tokens" || (j.choices && j.choices[0] && j.choices[0].finish_reason === "length")))
+    return send(res, 502, { error: { code: "truncated", message: `reply cut off at ${MAX_TOKENS} tokens`, text: out } });
   if (!out.trim()) return send(res, 502, { error: { code: "empty_completion", message: "empty reply" } });
   send(res, 200, { text: out });
 }

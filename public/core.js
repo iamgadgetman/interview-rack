@@ -61,7 +61,13 @@ function makeSample(send = serverSend) {
   // Smaller models sometimes return malformed JSON; one fresh try usually fixes it.
   return {json: async (p, o = {}) => {
     try { return parseLoose(await send(p, o)); }
-    catch (e) { if (e.code !== "invalid_json") throw e; return parseLoose(await send(p, o)); }
+    catch (e) {
+      // Cut off at its limit: use it if a whole JSON answer came before the cut (local models can pad
+      // a finished answer up to the limit); otherwise say it was cut off. A retry would be cut off too.
+      if (e.code === "truncated") { try { return parseLoose(e.text || ""); } catch (x) { throw e; } }
+      if (e.code !== "invalid_json") throw e;
+      return parseLoose(await send(p, o));
+    }
   }};
 }
 async function serverSend(prompt, opts = {}) {
@@ -71,7 +77,7 @@ async function serverSend(prompt, opts = {}) {
         body: JSON.stringify({prompt, tier: opts.modelTier}), signal: opts.signal});
     } catch (e) { throw {code: opts.signal && opts.signal.aborted ? "cancelled" : "upstream_error", message: String(e)}; }
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw {code: (j.error && j.error.code) || "upstream_error", message: (j.error && j.error.message) || ""};
+    if (!r.ok) throw {code: (j.error && j.error.code) || "upstream_error", message: (j.error && j.error.message) || "", ...(j.error && typeof j.error.text === "string" ? {text: j.error.text} : {})};
     return j.text;
 }
 
