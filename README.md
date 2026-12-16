@@ -34,7 +34,7 @@ The AI writes the follow-up questions, the feedback, made-up job listings and ex
 | `LLM_API_KEY` | API key. Optional for servers that don't need one, such as a local Ollama. |
 | `LLM_MODEL` | Model for feedback and listings. Required for `openai`. |
 | `LLM_MODEL_QUICK` | Faster model for follow-ups and summaries. Defaults to `LLM_MODEL`. |
-| `LLM_MAX_TOKENS` | Reply length for a call that asks for none. Default 2500. The interview build asks for up to 8000 (or this value, when higher). A reply cut off at its limit shows as cut off. |
+| `LLM_MAX_TOKENS` | Reply length cap. Default 2500. |
 | `AI_NAME` | What the UI calls the AI. Default "Claude" for Anthropic, "the AI" otherwise. |
 
 `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `CLAUDE_MODEL` and `CLAUDE_MODEL_QUICK` from older versions still work.

@@ -108,7 +108,9 @@ test("anthropic: a reply stopped at max_tokens is 502 truncated", async () => {
   try {
     const r = await ask(app.base);
     assert.strictEqual(r.status, 502);
-    assert.strictEqual((await r.json()).error.code, "truncated");
+    const j = await r.json();
+    assert.strictEqual(j.error.code, "truncated");
+    assert.strictEqual(j.error.text, '{"a":', "the partial reply rides along");
   } finally { app.stop(); up.srv.close(); }
 });
 
@@ -122,27 +124,19 @@ test("openai-compatible: finish_reason length is 502 truncated", async () => {
   } finally { app.stop(); up.srv.close(); }
 });
 
-test("the server honours a call's max_tokens up to 8000 (or LLM_MAX_TOKENS when higher)", async () => {
-  const up = await fakeUpstream(() => [200, { content: [{ type: "text", text: "ok" }] }]);
-  const app = await startApp({ LLM_PROVIDER: "anthropic", LLM_API_KEY: "k-test", LLM_BASE_URL: up.url });
-  const askMax = (max_tokens) => fetch(app.base + "/api/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "x", max_tokens }) });
-  try {
-    await askMax(undefined); await askMax(8000); await askMax(99999); await askMax("lots"); await askMax(-5);
-    assert.deepStrictEqual(up.seen.map(s => s.body.max_tokens), [2500, 8000, 8000, 2500, 2500]);
-  } finally { app.stop(); up.srv.close(); }
-  const up2 = await fakeUpstream(() => [200, { content: [{ type: "text", text: "ok" }] }]);
-  const app2 = await startApp({ LLM_PROVIDER: "anthropic", LLM_API_KEY: "k-test", LLM_BASE_URL: up2.url, LLM_MAX_TOKENS: "12000" });
-  try {
-    await fetch(app2.base + "/api/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "x", max_tokens: 12000 }) });
-    await fetch(app2.base + "/api/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "x" }) });
-    assert.deepStrictEqual(up2.seen.map(s => s.body.max_tokens), [12000, 12000]);
-  } finally { app2.stop(); up2.srv.close(); }
-});
-
 test("bundled example job pack loads", async () => {
   const app = await startApp({});
   try {
     const { jobs } = await (await fetch(app.base + "/api/jobs")).json();
     assert.ok(jobs.some(j => j.id === "example-campus-ne"), "example pack missing: " + JSON.stringify(jobs.map(j => j.id)));
   } finally { app.stop(); }
+});
+
+test("LLM_MAX_TOKENS stays the cap: a call asking for more gets it", async () => {
+  const up = await fakeUpstream(() => [200, { content: [{ type: "text", text: "ok" }] }]);
+  const app = await startApp({ LLM_PROVIDER: "anthropic", LLM_API_KEY: "k-test", LLM_BASE_URL: up.url, LLM_MAX_TOKENS: "1000" });
+  try {
+    await fetch(app.base + "/api/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "x", max_tokens: 8000 }) });
+    assert.strictEqual(up.seen[0].body.max_tokens, 1000);
+  } finally { app.stop(); up.srv.close(); }
 });

@@ -50,19 +50,6 @@ test("a finished reply still comes through", async () => {
   assert.equal(await send(loadCloud({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }), OR), "ok");
 });
 
-test("the self-hosted build passes the call's token budget to the server", async () => {
-  const sent = [];
-  const ctx = { console, JSON, Object, Array, Math, Date, String, Number, Promise, setTimeout, clearTimeout,
-    window: {}, document: {}, navigator: {}, localStorage: { getItem: () => null, setItem() {} },
-    fetch: async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ text: "ok" }) }; } };
-  vm.createContext(ctx);
-  vm.runInContext(src("data.js") + "\n" + src("core.js") + "\n;globalThis.__send = serverSend;", ctx);
-  await ctx.__send("p", { maxTokens: 8000 });
-  await ctx.__send("p", { modelTier: "quick" });
-  assert.equal(sent[0].max_tokens, 8000);
-  assert.equal(sent[1].max_tokens, undefined, "no budget: the server's default");
-});
-
 test("errCopy says a cut-off reply was cut off, with what to try", () => {
   const ctx = { console, JSON, Object, Array, Math, Date, String, Number, Promise, setTimeout, clearTimeout, Blob,
     setInterval: () => 1, window: { MediaRecorder: function () {} }, navigator: { mediaDevices: {} },
@@ -78,4 +65,37 @@ test("errCopy says a cut-off reply was cut off, with what to try", () => {
   assert.doesNotMatch(ctx.__e({ code: "truncated", account: true }), /different model/, "plan credits have no model to change");
   ctx.__cfg.mode = "self";
   assert.match(ctx.__e({ code: "truncated" }), /LLM_MAX_TOKENS/);
+});
+
+// A complete answer followed by filler up to the limit (local models do this) is still usable.
+function loadSample(send) {
+  const ctx = { console, JSON, Object, Array, Math, Date, String, Number, Promise, setTimeout, clearTimeout,
+    window: {}, document: {}, navigator: {}, localStorage: { getItem: () => null, setItem() {} }, fetch: async () => ({ ok: true }) };
+  vm.createContext(ctx);
+  vm.runInContext(src("data.js") + "\n" + src("core.js") + "\n;globalThis.__make = makeSample;", ctx);
+  return ctx.__make(send);
+}
+test("a cut-off reply whose JSON is complete is used", async () => {
+  let n = 0;
+  const s = loadSample(async () => { n++; throw { code: "truncated", text: '{"score": 4}\n\n\n blah blah blah' }; });
+  assert.deepEqual({ ...(await s.json("p")) }, { score: 4 });
+  assert.equal(n, 1, "no second call");
+});
+test("a cut-off reply with half a JSON object is still truncated, without a retry", async () => {
+  let n = 0;
+  const s = loadSample(async () => { n++; throw { code: "truncated", text: '{"score": 4, "notes": "Go' }; });
+  await assert.rejects(s.json("p"), e => e.code === "truncated");
+  assert.equal(n, 1);
+});
+test("the browser's truncated error carries the partial text", async () => {
+  const c = loadCloud({ content: [{ type: "text", text: '{"ok":1} and more' }], stop_reason: "max_tokens" });
+  await assert.rejects(send(c, ANTH), e => e.code === "truncated" && e.text === '{"ok":1} and more');
+});
+test("the self-hosted browser path keeps the server's partial text on a truncated error", async () => {
+  const ctx = { console, JSON, Object, Array, Math, Date, String, Number, Promise, setTimeout, clearTimeout,
+    window: {}, document: {}, navigator: {}, localStorage: { getItem: () => null, setItem() {} },
+    fetch: async () => ({ ok: false, json: async () => ({ error: { code: "truncated", message: "cut", text: '{"a":1} zz' } }) }) };
+  vm.createContext(ctx);
+  vm.runInContext(src("data.js") + "\n" + src("core.js") + "\n;globalThis.__send = serverSend;", ctx);
+  await assert.rejects(ctx.__send("p"), e => e.code === "truncated" && e.text === '{"a":1} zz');
 });
