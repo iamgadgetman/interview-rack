@@ -21,7 +21,8 @@ const API_KEY = env.LLM_API_KEY || (IS_ANTHROPIC ? env.ANTHROPIC_API_KEY : "") |
 const BASE = (env.LLM_BASE_URL || (IS_ANTHROPIC ? env.ANTHROPIC_BASE_URL || "https://api.anthropic.com" : "https://api.openai.com/v1")).replace(/\/$/, "");
 const MODEL = env.LLM_MODEL || (IS_ANTHROPIC ? env.CLAUDE_MODEL || "claude-haiku-5-5" : "");
 const MODEL_QUICK = env.LLM_MODEL_QUICK || (IS_ANTHROPIC ? env.CLAUDE_MODEL_QUICK || "claude-haiku-5-5" : "") || MODEL;
-const MAX_TOKENS = +env.LLM_MAX_TOKENS || 2500;
+const MAX_TOKENS = +env.LLM_MAX_TOKENS || 2500;          // a call's budget when it asks for none
+const MAX_TOKENS_CAP = Math.max(MAX_TOKENS, 8000);       // the most a call may ask for (the interview build asks 8000)
 const AI_NAME = env.AI_NAME || (IS_ANTHROPIC ? "Claude" : "the AI");
 // Anthropic needs a key. OpenAI-compatible servers often don't (a local Ollama), but they need a model name.
 const AI_READY = IS_ANTHROPIC ? !!API_KEY : !!MODEL;
@@ -80,16 +81,16 @@ function authorized(req) {
 }
 
 /* ---------- AI proxy: the browser sends {prompt, tier}; the server picks the provider and model ---------- */
-function aiRequest(prompt, model) {
+function aiRequest(prompt, model, max = MAX_TOKENS) {
   if (IS_ANTHROPIC) return {
     url: BASE + "/v1/messages",
     headers: { "content-type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01" },
-    body: { model, max_tokens: MAX_TOKENS, messages: [{ role: "user", content: prompt }] },
+    body: { model, max_tokens: max, messages: [{ role: "user", content: prompt }] },
   };
   return {
     url: BASE + "/chat/completions",
     headers: { "content-type": "application/json", ...(API_KEY ? { Authorization: "Bearer " + API_KEY } : {}) },
-    body: { model, max_tokens: MAX_TOKENS, messages: [{ role: "user", content: prompt }] },
+    body: { model, max_tokens: max, messages: [{ role: "user", content: prompt }] },
   };
 }
 function aiText(j) {
@@ -100,11 +101,12 @@ function aiText(j) {
 }
 async function ai(req, res) {
   if (!AI_READY) return send(res, 503, { error: { code: "sampling_disabled", message: AI_MISSING } });
-  const { prompt, tier } = await readJSON(req, 400 * 1024);
+  const { prompt, tier, max_tokens } = await readJSON(req, 400 * 1024);
   if (typeof prompt !== "string" || !prompt.trim()) return send(res, 400, { error: { code: "invalid_request", message: "prompt required" } });
   const ctl = new AbortController();
   res.on("close", () => { if (!res.writableEnded) ctl.abort(); });
-  const q = aiRequest(prompt, tier === "quick" ? MODEL_QUICK : MODEL);
+  const max = Number.isInteger(max_tokens) && max_tokens > 0 ? Math.min(max_tokens, MAX_TOKENS_CAP) : MAX_TOKENS;
+  const q = aiRequest(prompt, tier === "quick" ? MODEL_QUICK : MODEL, max);
   let r;
   try {
     r = await fetch(q.url, { method: "POST", signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) });
@@ -114,7 +116,10 @@ async function ai(req, res) {
     const code = r.status === 429 ? "rate_limited" : (r.status === 401 || r.status === 403) ? "sampling_disabled" : "upstream_error";
     return send(res, r.status === 429 ? 429 : 502, { error: { code, message: text.slice(0, 300) } });
   }
-  let out = ""; try { out = aiText(JSON.parse(text)); } catch (e) {}
+  let out = "", j = null; try { j = JSON.parse(text); out = aiText(j); } catch (e) {}
+  // Stopped at its token limit: cut off mid-answer, or empty when a thinking model spent the budget thinking.
+  if (j && (j.stop_reason === "max_tokens" || (j.choices && j.choices[0] && j.choices[0].finish_reason === "length")))
+    return send(res, 502, { error: { code: "truncated", message: `reply cut off at ${max} tokens` } });
   if (!out.trim()) return send(res, 502, { error: { code: "empty_completion", message: "empty reply" } });
   send(res, 200, { text: out });
 }

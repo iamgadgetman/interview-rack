@@ -68,7 +68,7 @@ async function serverSend(prompt, opts = {}) {
     let r;
     try {
       r = await fetch("/api/ai", {method: "POST", headers: {"content-type": "application/json"},
-        body: JSON.stringify({prompt, tier: opts.modelTier}), signal: opts.signal});
+        body: JSON.stringify({prompt, tier: opts.modelTier, max_tokens: opts.maxTokens}), signal: opts.signal});
     } catch (e) { throw {code: opts.signal && opts.signal.aborted ? "cancelled" : "upstream_error", message: String(e)}; }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw {code: (j.error && j.error.code) || "upstream_error", message: (j.error && j.error.message) || ""};

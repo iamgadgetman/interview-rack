@@ -287,7 +287,7 @@ test("Use GadgetCraft sets the provider and runs the quick check", async () => {
     t.GC.me = ME;
     await t.useGadgetCraft();
     assert.equal(t.Key.get().provider, "gadgetcraft"); assert.ok(c.SAMPLE);
-    assert.equal(seen[0].url, "/v1/web/messages"); assert.equal(seen[0].body.max_tokens, 20); assert.equal(seen[0].body.tier, "quick");
+    assert.equal(seen[0].url, "/v1/web/messages"); assert.equal(seen[0].body.max_tokens, 200); assert.equal(seen[0].body.tier, "quick");
   });
   await withApi({ status: 402, body: JSON.stringify({ error: { type: "needs_plan" } }) }, async base => {
     const c = loadUI({ gcApi: base }), t = c.__t;

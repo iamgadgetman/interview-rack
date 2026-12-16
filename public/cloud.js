@@ -103,6 +103,9 @@ async function cloudSend(prompt, opts = {}) {
   };
   if (!r.ok) throw fail(errFromStatus(r.status, j, {account: acct}), String(j.error && j.error.message || r.status));
   if (j.error) throw fail(errFromStatus(+j.error.code || (acct && j.error.type === "rate_limit_error" ? 429 : 0), j, {account: acct}), String(j.error.message || ""));   // OpenRouter mid-generation errors arrive as 200
+  // Stopped at its token limit: half a JSON object, or nothing when a thinking model spent the budget thinking.
+  // Said plainly, since a retry of the same call would only be cut off again.
+  if (j.stop_reason === "max_tokens" || (((j.choices || [])[0] || {}).finish_reason === "length")) throw fail("truncated", "reply cut off at max_tokens");
   const text = P.text(j);
   if (!text.trim()) throw {code: "empty_completion", message: "empty reply"};
   if (acct) GC.known = false;   // credits left changes with every send: refresh it the next time the card renders
@@ -1326,7 +1329,7 @@ async function saveKey() {
 async function checkKey(k, okMsg) {
   if (keyBusy) return;   // one check at a time: the buttons are disabled, this covers any other way in
   const prev = Key.get(); keyPrev = prev; Key.set(k); keyBusy = true; render();
-  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 20}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
+  try { await cloudSend('Reply with only JSON: {"ok":true}', {modelTier: "quick", maxTokens: 200}); useKey(k); VAULT.heldAi = null; banner(""); keyBusy = false; render(); $("#c-key-note").textContent = okMsg; vaultSave(); }
   catch (e) { if (prev) Key.set(prev); else Key.clear(); keyBusy = false; render(); $("#c-key-note").textContent = errCopy(e); }
 }
 let MODELS = null;
