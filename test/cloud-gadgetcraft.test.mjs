@@ -511,3 +511,22 @@ test("the Main model hint offers Sonnet for an Anthropic key only", () => {
   c.__t.INTAKE.provider = "openrouter";
   assert.ok(!c.__t.viewIntake().includes("claude-sonnet-5-5"));
 });
+
+test("Sonnet typed as the main model leaves an Anthropic key's quick model on Haiku", async () => {
+  const seen = [];
+  const f = async (url, init) => { seen.push(JSON.parse(init.body)); return new Response(JSON.stringify({ content: [{ type: "text", text: "ok" }] }), { status: 200 }); };
+  const d = loadCloud({}, f);
+  d.__t.Key.set({ provider: "anthropic", key: "test-not-a-key", model: "claude-sonnet-5-5" });
+  await vm.runInContext("cloudSend('hi', {modelTier: 'quick'})", d);
+  d.__t.Key.set({ provider: "anthropic", key: "test-not-a-key", model: "claude-sonnet-5-5", quick: "claude-opus-5-5" });
+  await vm.runInContext("cloudSend('hi', {modelTier: 'quick'})", d);
+  assert.deepEqual(seen.map(b => b.model), ["claude-haiku-5-5", "claude-opus-5-5"]);
+});
+test("OpenRouter with a blank quick model still uses its main model", async () => {
+  const seen = [];
+  const f = async (url, init) => { seen.push(JSON.parse(init.body)); return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), { status: 200 }); };
+  const d = loadCloud({}, f);
+  d.__t.Key.set({ provider: "openrouter", key: "test-not-a-key", model: "vendor/big" });
+  await vm.runInContext("cloudSend('hi', {modelTier: 'quick'})", d);
+  assert.equal(seen[0].model, "vendor/big");
+});
