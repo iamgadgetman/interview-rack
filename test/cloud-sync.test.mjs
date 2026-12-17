@@ -450,7 +450,7 @@ test("erase everything and Remember off drop the derived key, leave server data,
 test("privacy page mentions synced history", () => {
   const html = fs.readFileSync(new URL("../public/privacy.html", import.meta.url), "utf8").replace(/\s+/g, " ");
   assert.ok(html.includes("<strong>Synced history</strong> (optional): if you turn on sync, your interviews, settings, question pool, resume and job are stored on your GadgetCraft account, encrypted with your saved-keys passphrase so GadgetCraft can't read them. Up to 2 MB; the oldest interviews are removed first. It's deleted after 90 days without signing in, and you can delete it any time by turning sync off, deleting your saved keys, or on your GadgetCraft account page."));
-  assert.ok(html.includes("Last updated 2026-12-10"));
+  assert.ok(html.includes("Last updated 2026-12-16"));
   assert.ok(html.includes("(for credits, saved keys or synced history)"));
 });
 
