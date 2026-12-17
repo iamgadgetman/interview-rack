@@ -306,6 +306,19 @@ test("privacy page mentions GadgetCraft credits and links its policy", () => {
   assert.match(h, /no accounts, no sign-in, and no email collected/i, "the no-account text stays, qualified");
 });
 
+test("privacy page says where dictation on GadgetCraft credits goes", () => {
+  const text = fs.readFileSync(new URL("../public/privacy.html", import.meta.url), "utf8").replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+  assert.match(text, /Your recorded answers, if you dictate, go from your browser to GadgetCraft, which passes them to Whisper, a speech-to-text model run by Cloudflare, and doesn't store them\./);
+  assert.match(text, /even if you also added a speech key/);
+  assert.match(text, /logs note, against your account, when each recording was sent, its length and size and what it cost, but not the recording or its text/);
+  assert.match(text, /server logs of each request to GadgetCraft \(the time, your IP address, approximate location and browser details\), deleted after 7 days/);
+  assert.match(text, /If you use GadgetCraft credits, your interview text and recorded answers pass through GadgetCraft to the AI, and aren't stored\./);
+  assert.match(text, /unless you use GadgetCraft credits, as explained below/);
+  assert.match(text, /set Speech recognition to Browser/);
+  assert.match(text, /Without a speech key or GadgetCraft credits, Chrome and Edge use their built-in speech recognition/);
+  assert.doesNotMatch(text, /Without a speech key, Chrome and Edge/);
+});
+
 test("privacy page is true with and without a GadgetCraft sign-in", () => {
   const h = fs.readFileSync(new URL("../public/privacy.html", import.meta.url), "utf8");
   const text = h.replace(/<[^>]+>/g, "");
@@ -323,7 +336,7 @@ test("privacy page is true with and without a GadgetCraft sign-in", () => {
   assert.match(text, /unless you choose GadgetCraft credits/);
   assert.match(text, /cookie/); assert.match(text, /Stay signed in/); assert.match(text, /hashed/); assert.match(text, /cleared after about a day/);
   assert.match(text, /Delete your account at gadgetcraft\.cloud\/account|delete your account at gadgetcraft\.cloud\/account/);
-  assert.match(text, /Last updated 2026-12-10/);
+  assert.match(text, /Last updated 2026-12-16/);
   assert.match(text, /encrypts them with a passphrase only you know/); assert.match(text, /can't read them/);
   assert.match(text, /doesn't store it/, "the pass-through line stays");
 });
