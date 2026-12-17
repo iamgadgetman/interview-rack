@@ -18,9 +18,9 @@ function loadCloud(reply) {
   const fetchImpl = async (url, init) => { seen.push(JSON.parse(init.body)); return new Response(JSON.stringify(reply), { status: 200 }); };
   const ctx = { sessionStorage: memStore(), localStorage: memStore(), CFG: { gcApi: "https://api.example" }, JOBS: [], STT_SEND: null, TTS_FETCH: null,
     sttServer: async () => "server", ttsServer: async () => "server", updateMic() {}, renderControls() {}, banner() {}, document: { addEventListener() {} },
-    fetch: fetchImpl, FormData, Blob, JSON, String, Object, console };
+    fetch: fetchImpl, FormData, Blob, JSON, String, Object, console, AIC: () => "The AI" };
   vm.createContext(ctx);
-  vm.runInContext(src("cloud.js") + "\n;globalThis.__t = {Key, cloudSend};", ctx);
+  vm.runInContext(src("cloud.js") + "\n;globalThis.__t = {Key, cloudSend, GC, buildErrCopy: typeof buildErrCopy === \"function\" ? buildErrCopy : null};", ctx);
   ctx.seen = seen;
   return ctx;
 }
@@ -44,6 +44,24 @@ test("an OpenRouter reply with finish_reason length is truncated", async () => {
 test("a GadgetCraft reply stopped at max_tokens is truncated, and marked as the account's", async () => {
   const c = loadCloud({ content: [{ type: "text", text: "{" }], stop_reason: "max_tokens" });
   await assert.rejects(send(c, GC), e => e.code === "truncated" && e.account === true);
+});
+test("a cut-off GadgetCraft reply was still charged: the credits card re-checks /v1/me", async () => {
+  const c = loadCloud({ content: [{ type: "text", text: "{" }], stop_reason: "max_tokens" });
+  c.__t.GC.known = true;
+  await assert.rejects(send(c, GC), e => e.code === "truncated");
+  assert.equal(c.__t.GC.known, false);
+  // A key's own provider has no credits card to refresh.
+  const k = loadCloud({ content: [{ type: "text", text: "{" }], stop_reason: "max_tokens" });
+  k.__t.GC.known = true;
+  await assert.rejects(send(k, ANTH), e => e.code === "truncated");
+  assert.equal(k.__t.GC.known, true);
+});
+test("a cut-off interview build on plan credits suggests trimming the listing", () => {
+  const f = loadCloud({}).__t.buildErrCopy;
+  assert.equal(typeof f, "function", "buildErrCopy");
+  assert.match(f({ code: "truncated", account: true }), /cut off/);
+  assert.match(f({ code: "truncated", account: true }), /trim the listing to the job itself/);
+  assert.match(f({ code: "invalid_json" }), /couldn't produce a usable interview from that listing.*trim the listing/);
 });
 test("a finished reply still comes through", async () => {
   assert.equal(await send(loadCloud({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }), ANTH), "ok");

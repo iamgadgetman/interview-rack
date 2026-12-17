@@ -98,6 +98,7 @@ async function cloudSend(prompt, opts = {}) {
       // the sign-in or plan changed mid-interview: make the Your job card re-check /v1/me
       if (code === "signed_out" || code === "needs_plan") { GC.me = null; GC.known = false; if (code === "signed_out") { GC.step = "email"; gcSeen(null); vaultForget(); } }
       if (code === "provider_off") GC.known = false;   // the card re-checks /v1/me, which says the switch is off
+      if (code === "truncated") GC.known = false;   // a cut-off reply was still charged: refresh credits left
     }
     return e;
   };
@@ -1171,6 +1172,14 @@ function toPack(r) {
     // The app numbers questions itself ("gq1"...), so model-chosen ids can never clash with the built-in bank.
     questions: (r && Array.isArray(r.questions) ? r.questions : []).filter(Array.isArray).map((q, i) => ["gq" + (i + 1), String(q[1]), Math.min(3, Math.max(1, Math.round(+q[2]) || 2)), q[3], q[4]])};
 }
+// A build that fails: plan credits have no model to change, so a cut-off build there points at
+// the one thing that can shorten it, the listing, as an unusable one does.
+function buildErrCopy(e) {
+  const trim = "Try again, or trim the listing to the job itself.";
+  if (e && e.code === "invalid_json") return `${AIC()} couldn't produce a usable interview from that listing. ${trim}`;
+  if (e && e.code === "truncated" && e.account) return `${AIC()}'s reply hit its length limit and was cut off before the interview was finished. ${trim}`;
+  return errCopy(e);
+}
 async function buildInterview() {
   if (buildBusy) return;
   const note = () => $("#c-build-note");
@@ -1186,7 +1195,7 @@ async function buildInterview() {
     }
     if (!pack) throw {code: "invalid_json", message: fix};
     DRAFT = pack; Store.save("draft", DRAFT); banner("");
-  } catch (e) { banner(e && e.code === "invalid_json" ? `${AIC()} couldn't produce a usable interview from that listing. Try again, or trim the listing to the job itself.` : errCopy(e)); }
+  } catch (e) { banner(buildErrCopy(e)); }
   buildBusy = false;
   if (view === "intake") render();
 }
